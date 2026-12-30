@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import MarkdownIt from 'markdown-it';
 import installCircuit, { buildNetlist, parseCircuit, renderCircuit } from '../src/index.js';
 
@@ -88,9 +89,55 @@ D1 out 0 1N4148`;
     assert.match(svg, /1N4148/);
 });
 
+test('SPICE .control 控制块整段忽略，不当作器件或错误', () => {
+    const source = `.title 带控制块
+.control
+op
+print v(in)
+let gain = 2
+.endc
+
+V1 in 0 DC 5
+R1 in out 1k
+C1 out 0 100n
+.end`;
+    const diagram = parseCircuit(source);
+    assert.equal(diagram.title, '带控制块');
+    assert.deepEqual(diagram.layout.components.map(c => c.name), ['V1', 'R1', 'C1']);
+    assert.match(renderCircuit(source), /data-kind="C"/);
+});
+
 test('SPICE 语法错误和不支持的结构给出带行号的提示', () => {
     assert.throws(() => renderCircuit('R1 a b 1k'), /第 1 行.*接地节点/);
-    assert.throws(() => renderCircuit('V1 in 0 5\nQ1 c b e 2N3904'), /第 2 行.*暂不支持.*Q1/);
+    assert.throws(() => renderCircuit('V1 in 0 5\nK1 c b e model'), /第 2 行.*暂不支持.*K1/);
     assert.throws(() => renderCircuit('V1 in 0 5\n.subckt foo a b\n.ends'), /第 2 行.*暂不支持.*subckt/);
     assert.throws(() => renderCircuit('.op\n.end'), /SPICE 网表中没有可绘制的元件/);
+});
+
+test('元器件图符采用 KiCad 默认几何风格', () => {
+    const svg = renderCircuit('V1 in 0 5\nR1 in a 1k\nC1 a b 1u\nL1 b c 1m\nD1 c 0 1N4148');
+    assert.match(svg, /<rect x="-17.33" y="-6.94" width="34.66" height="13.88"\/>/);
+    assert.match(svg, /stroke-width="3.6"/);
+    assert.match(svg, /<circle r="17.33"\/>/);
+    assert.match(svg, /M0 0v8.67h8.67L0 17.33L-8.67 8.67H0/);
+});
+
+test('verify.md 中的 SPICE 电路全部可以正常渲染', () => {
+    const source = readFileSync(new URL('../verify.md', import.meta.url), 'utf8');
+    const blocks = [...source.matchAll(/```spice\n([\s\S]*?)```/g)].map(match => match[1]);
+    assert.equal(blocks.length, 10);
+    for (const block of blocks) {
+        const svg = renderCircuit(block);
+        assert.match(svg, /<svg xmlns=/);
+        assert.ok(svg.includes('data-kind='));
+    }
+    const bridge = parseCircuit(blocks[6]);
+    assert.equal(bridge.layout.components.filter(c => c.kind === 'D').length, 4);
+    const bjt = parseCircuit(blocks[7]);
+    assert.equal(bjt.layout.components.find(c => c.name === 'Q1').kind, 'NPN');
+    const mos = parseCircuit(blocks[8]);
+    assert.equal(mos.layout.components.find(c => c.name === 'M1').kind, 'NMOS');
+    const controlled = parseCircuit(blocks[9]);
+    assert.deepEqual(controlled.layout.components.filter(c => c.kind === 'OPAMP').map(c => c.name), ['OPAMP']);
+    assert.deepEqual(buildNetlist(blocks[9]).components.map(c => c.name), ['V1', 'RIN', 'RF', 'E1', 'RP', 'CP', 'E2', 'RL']);
 });

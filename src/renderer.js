@@ -6,19 +6,27 @@ export function escapeXml(text) {
         .replaceAll('"', '&quot;').replaceAll("'", '&apos;');
 }
 
-const activeKinds = new Set(['V', 'I']);
+const activeKinds = new Set(['V', 'I', 'NPN', 'PNP', 'NMOS', 'PMOS', 'E', 'OPAMP']);
 const passiveColor = '#0d8950';
 const activeColor = '#bc3038';
 
 function drawPoint(point) {
     const { name, kind, value } = point;
-    if (name === 'GND') return `<path d="M0 0v8m-14 0h28m-23 6H9m-13 6h8" stroke="${passiveColor}"/>`;
+    if (name === 'GND') return `<path d="M0 0v8.67h8.67L0 17.33L-8.67 8.67H0" stroke="${passiveColor}"/>`;
     const active = activeKinds.has(kind);
     const color = active ? activeColor : passiveColor;
-    const backdrop = active ? '<ellipse rx="21" ry="21" fill="#ffeba6" stroke="none"/>' : '';
+    const backdrop = (kind === 'V' || kind === 'I')
+        ? '<ellipse rx="17.33" ry="17.33" fill="#ffeba6" stroke="none"/>'
+        : kind === 'E' ? '<path d="M0 -17.33L17.33 0 0 17.33 -17.33 0Z" fill="#ffeba6" stroke="none"/>'
+        : kind === 'OPAMP' ? '<path d="M-34.67 -34.67L34.67 0L-34.67 34.67Z" fill="#ffeba6" stroke="none"/>' : '';
     const shape = `<g stroke="${color}" color="${color}" fill="none" data-name="${escapeXml(name)}"><g data-kind="${kind}" transform="rotate(${point.angle ?? 90})">${backdrop}${symbols[kind]}</g></g>`;
-    const label = `<tspan x="30" y="-4" font-weight="600">${escapeXml(value)}</tspan>`;
-    return `${shape}<text fill="#111" stroke="none" text-anchor="start">${label}</text>`;
+    const defaultX = kind === 'V' || kind === 'I' ? 23
+        : kind === 'C' ? 19 : kind === 'L' ? 12 : kind === 'D' ? 15 : 15;
+    const labelX = point.labelX ?? defaultX;
+    const labelY = point.labelY ?? -4;
+    const labelAnchor = point.labelAnchor ?? 'start';
+    const label = `<tspan x="${labelX}" y="${labelY}" font-weight="600">${escapeXml(value)}</tspan>`;
+    return `${shape}<text fill="#111" stroke="none" text-anchor="${labelAnchor}">${label}</text>`;
 }
 
 function drawSpice({ layout }) {

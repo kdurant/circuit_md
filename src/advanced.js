@@ -1,0 +1,524 @@
+// 非串并联网络与多端器件的教材式布局。坐标单位为像素，统一输出与主布局相同的数据结构。
+function fail(line, message) {
+    throw new SyntaxError(`第 ${line} 行：${message}`);
+}
+
+const twoPinKinds = new Set(['R', 'C', 'L', 'D', 'V', 'I']);
+const transistorKinds = new Set(['NPN', 'PNP', 'NMOS', 'PMOS']);
+
+function textWidth(text) {
+    return Array.from(String(text)).reduce((sum, char) => sum + (char.charCodeAt(0) < 128 ? 10 : 15), 0);
+}
+
+function halfLength(kind) {
+    return kind === 'V' || kind === 'I' ? 34.67 : 26;
+}
+
+function rotate(x, y, degrees) {
+    const rad = degrees * Math.PI / 180;
+    return [x * Math.cos(rad) - y * Math.sin(rad), x * Math.sin(rad) + y * Math.cos(rad)];
+}
+
+function createCanvas() {
+    const components = [], wires = [], dots = [], internal = [];
+    const bounds = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity };
+    const touch = (x, y) => {
+        bounds.minX = Math.min(bounds.minX, x);
+        bounds.maxX = Math.max(bounds.maxX, x);
+        bounds.minY = Math.min(bounds.minY, y);
+        bounds.maxY = Math.max(bounds.maxY, y);
+    };
+    function add(name, kind, value, x, y, angle = 90, options = {}) {
+        const point = { name, kind, value, angle, cx: x, cy: y, ...options };
+        if (options.horizontalLabel || (Math.abs(angle % 180) === 0 && twoPinKinds.has(kind))) {
+            point.labelX = 0;
+            point.labelY = -20;
+            point.labelAnchor = 'middle';
+        } else if (options.labelX === undefined) {
+            point.labelX = transistorKinds.has(kind) ? 32
+                : kind === 'E' ? 24 : kind === 'V' || kind === 'I' ? 23 : kind === 'C' ? 19 : kind === 'L' ? 12 : 15;
+            point.labelY = -4;
+            point.labelAnchor = 'start';
+        }
+        components.push(point);
+        const lw = textWidth(value);
+        if (kind === 'OPAMP') {
+            touch(x - 58, y - 44); touch(x + 60, y + 44);
+        } else if (transistorKinds.has(kind)) {
+            touch(x - 42, y - 42); touch(x + 44 + lw + 8, y + 42);
+        } else if (kind === 'E') {
+            touch(x - 58, y - 40); touch(x + 42 + lw + 8, y + 40);
+        } else if (point.horizontalLabel || (Math.abs(angle % 180) === 0)) {
+            const half = halfLength(kind);
+            touch(x - half - 8, y - 42); touch(x + half + 8, y + 24);
+        } else {
+            touch(x - 38, y - 40); touch(x + 30 + lw + 8, y + 40);
+        }
+        return point;
+    }
+    function segment(x1, y1, x2, y2) {
+        wires.push([x1, y1, x2, y2]);
+        touch(x1, y1); touch(x2, y2);
+    }
+    function path(points, closed = false) {
+        for (let i = 1; i < points.length; i++) segment(points[i - 1][0], points[i - 1][1], points[i][0], points[i][1]);
+        if (closed && points.length > 2) segment(points.at(-1)[0], points.at(-1)[1], points[0][0], points[0][1]);
+    }
+    function dot(x, y) { dots.push([x, y]); }
+    function node(name, x, y) { internal.push({ name, x, y }); }
+    function pin(point, name) {
+        const angle = point.angle ?? 0;
+        let local;
+        if (point.kind === 'E') {
+            const offsets = { 'N+': [0, -34.67], 'N-': [0, 34.67], 'C+': [-34.67, -34.67], 'C-': [-34.67, 34.67] };
+            local = offsets[name];
+        } else if (point.kind === 'OPAMP') {
+            local = { 'IN-': [-52, -17.33], 'IN+': [-52, 17.33], OUT: [52, 0] }[name];
+        } else if (transistorKinds.has(point.kind)) {
+            const offsets = point.kind === 'NPN' || point.kind === 'PNP'
+                ? { B: [-34.67, 0], C: [17.33, -34.67], E: [17.33, 34.67] }
+                : { G: [-34.67, 0], D: [17.33, -34.67], S: [17.33, 34.67] };
+            local = offsets[name];
+        } else {
+            const half = halfLength(point.kind);
+            local = name === '1' || name === 1 ? [-half, 0] : [half, 0];
+        }
+        const [dx, dy] = rotate(local[0], local[1], angle);
+        return { x: point.cx + dx, y: point.cy + dy };
+    }
+    function finish({ ground, top, bottomSpan, topSpan }) {
+        touch(ground.x, ground.y); touch(top.x, top.y);
+        const dx = 8 - bounds.minX;
+        const dy = 8 - bounds.minY;
+        const width = bounds.maxX - bounds.minX + 16;
+        const height = ground.y + dy;
+        const shift = ([x, y]) => [x + dx, y + dy];
+        const groundPos = { x: ground.x + dx, y: ground.y + dy };
+        let span = bottomSpan
+            ? [Math.min(...bottomSpan.map(x => x + dx)), Math.max(...bottomSpan.map(x => x + dx))]
+            : [groundPos.x, groundPos.x];
+        if (span[0] > span[1]) span = [span[1], span[0]];
+        if (span[0] > groundPos.x) span[0] = groundPos.x;
+        if (span[1] < groundPos.x) span[1] = groundPos.x;
+        return {
+            width, height,
+            anchorX: groundPos.x,
+            topSpan: topSpan ? [topSpan[0] + dx, topSpan[1] + dx] : [top.x + dx, top.x + dx],
+            bottomSpan: span,
+            topNode: { x: top.x + dx, y: top.y + dy },
+            components: components.map(point => ({ ...point, cx: point.cx + dx, cy: point.cy + dy })),
+            wires: wires.map(([x1, y1, x2, y2]) => [x1 + dx, y1 + dy, x2 + dx, y2 + dy]),
+            dots: dots.map(shift),
+            internal: internal.map(item => ({ ...item, x: item.x + dx, y: item.y + dy }))
+        };
+    }
+    return { add, pin, segment, path, dot, node, finish };
+}
+
+function byNodes(components, predicate) {
+    const list = components.filter(predicate);
+    return list;
+}
+
+function requireComponent(line, component, description) {
+    if (!component) fail(line, `无法识别电路结构：缺少${description}`);
+    return component;
+}
+
+function layoutBridge(parsed, top, bottom) {
+    const { components } = parsed;
+    const source = requireComponent(components[0].line, components.find(c => c.kind === 'V'), 'AC 输入电源');
+    const acp = source.n1, acn = source.n2;
+    const isBetween = (c, a, b) => (c.n1 === a && c.n2 === b) || (c.n1 === b && c.n2 === a);
+    const diodes = components.filter(c => c.kind === 'D');
+    if (diodes.length !== 4) fail(source.line, '非串并联网络当前仅支持四二极管桥式整流电路');
+    // 根据二极管方向识别桥式整流的四个节点。
+    const outputNode = diodes.find(d => d.n1 === acp && d.n2 !== bottom && d.n2 !== acn)?.n2
+        ?? diodes.find(d => d.n1 === acn && d.n2 !== bottom && d.n2 !== acp)?.n2;
+    const d1 = diodes.find(d => d.n1 === acp && d.n2 === outputNode);
+    const d2 = diodes.find(d => d.n1 === acn && d.n2 === outputNode);
+    const d3 = diodes.find(d => d.n1 === bottom && d.n2 === acp);
+    const d4 = diodes.find(d => d.n1 === bottom && d.n2 === acn);
+    if (!d1 || !d2 || !d3 || !d4 || outputNode === undefined) fail(source.line, '无法识别四二极管桥式整流连接');
+    const remaining = components.filter(c => c !== source && !diodes.includes(c));
+    const rref = remaining.find(c => isBetween(c, acn, bottom));
+    const loads = remaining.filter(c => isBetween(c, outputNode, bottom));
+    const unused = remaining.filter(c => c !== rref && !loads.includes(c));
+    if (unused.length) fail(unused[0].line, `桥式整流布局暂不支持额外支路 ${unused[0].name}`);
+
+    const canvas = createCanvas();
+    // 菱形桥：左 acp、右 acn、上 out、下 GND。
+    const center = { x: 300, y: 180 }, radius = 90;
+    const nodes = {
+        acp: { x: center.x - radius, y: center.y },
+        acn: { x: center.x + radius, y: center.y },
+        output: { x: center.x, y: center.y - radius },
+        bottom: { x: center.x, y: center.y + radius }
+    };
+    const diodePoint = (comp, anodePos, cathodePos, labelX, labelY, align) => {
+        const mx = (anodePos.x + cathodePos.x) / 2, my = (anodePos.y + cathodePos.y) / 2;
+        const dx = cathodePos.x - anodePos.x, dy = cathodePos.y - anodePos.y;
+        const angle = Math.atan2(dy, dx) * 180 / Math.PI;
+        const point = canvas.add(comp.name, 'D', comp.value, mx, my, angle,
+            { labelX, labelY, labelAnchor: align });
+        const p1 = canvas.pin(point, '1'), p2 = canvas.pin(point, '2');
+        canvas.segment(anodePos.x, anodePos.y, p1.x, p1.y);
+        canvas.segment(p2.x, p2.y, cathodePos.x, cathodePos.y);
+    };
+    diodePoint(d1, nodes.acp, nodes.output, -16, -16, 'end');
+    diodePoint(d2, nodes.acn, nodes.output, 16, -16, 'start');
+    diodePoint(d3, nodes.bottom, nodes.acp, -16, 20, 'end');
+    diodePoint(d4, nodes.bottom, nodes.acn, 16, 20, 'start');
+
+    // AC 电源走外侧回路：acp -> 左 -> V1 -> 下方 -> 右侧 -> acn。
+    const v = canvas.add(source.name, 'V', source.value, 60, (nodes.acp.y + 450) / 2, 90);
+    const vp1 = canvas.pin(v, '1'), vp2 = canvas.pin(v, '2');
+    canvas.path([[nodes.acp.x, nodes.acp.y], [vp1.x, nodes.acp.y], [vp1.x, vp1.y]]);
+    canvas.path([[vp2.x, vp2.y], [vp2.x, 450], [520, 450], [520, nodes.acn.y], [nodes.acn.x, nodes.acn.y]]);
+    canvas.dot(nodes.acn.x, nodes.acn.y);
+
+    // Rref 在下方两侧角点之间并联，避开桥体。
+    if (rref) {
+        const yBranch = 395;
+        const rrefOuter = nodes.acn.x + 42;
+        const r = canvas.add(rref.name, rref.kind, rref.value, (nodes.bottom.x + rrefOuter) / 2, yBranch, 0);
+        const rp1 = canvas.pin(r, '1'), rp2 = canvas.pin(r, '2');
+        canvas.path([[nodes.bottom.x, nodes.bottom.y], [nodes.bottom.x, yBranch], [rp1.x, yBranch]]);
+        canvas.path([[rp2.x, yBranch], [rrefOuter, yBranch], [rrefOuter, nodes.acn.y], [nodes.acn.x, nodes.acn.y]]);
+        canvas.dot(nodes.bottom.x, nodes.bottom.y);
+    }
+
+    // 负载在右侧并联，接 out 与地。
+    const topBusY = nodes.output.y;
+    const rightX = Math.max(600, ...loads.map((_, i) => 610 + i * 120));
+    canvas.path([[nodes.output.x, nodes.output.y], [rightX, topBusY]]);
+    const groundBusY = 510;
+    const loadCenters = [];
+    for (const [i, comp] of loads.entries()) {
+        const x = 610 + i * 120;
+        const point = canvas.add(comp.name, comp.kind, comp.value, x, (topBusY + groundBusY) / 2, 90);
+        const p1 = canvas.pin(point, '1'), p2 = canvas.pin(point, '2');
+        canvas.path([[x, topBusY], [x, p1.y]]);
+        canvas.path([[x, p2.y], [x, groundBusY]]);
+        loadCenters.push(x);
+        if (x < rightX) canvas.dot(x, topBusY);
+    }
+    canvas.path([[center.x, groundBusY], [rightX, groundBusY]]);
+    canvas.path([[nodes.bottom.x, nodes.bottom.y], [nodes.bottom.x, groundBusY]]);
+    for (const x of loadCenters) if (x < rightX) canvas.dot(x, groundBusY);
+    canvas.dot(center.x, groundBusY);
+    // 负载地线接到桥的 GND 顶点，交叉处无圆点表示不相连。
+    canvas.dot(nodes.bottom.x, groundBusY);
+    if (visibleName(outputNode)) canvas.node(outputNode, nodes.output.x, nodes.output.y);
+    const block = canvas.finish({ ground: { x: nodes.bottom.x, y: groundBusY }, top: nodes.acp, bottomSpan: [center.x, rightX], topSpan: [nodes.acp.x, nodes.acp.x] });
+    block.hideTopLabel = true;
+    return block;
+}
+
+function visibleName(name) {
+    return !!name && name !== 'GND' && !/^\/?Net-[-_(]/.test(name) && !/^\/?Net-_/.test(name) && !name.startsWith('_');
+}
+
+function layoutTransistor(parsed, top, bottom) {
+    const { components } = parsed;
+    const active = requireComponent(components[0].line, components.find(c => transistorKinds.has(c.kind)), '三极管或 MOS 器件');
+    const isBJT = active.type === 'Q';
+    const ctrlNode = active.nodes[1], topNode = active.nodes[0], bottomNode = active.nodes[2];
+    const others = components.filter(c => c !== active);
+    const isBetween = (c, a, b) => (c.n1 === a && c.n2 === b) || (c.n1 === b && c.n2 === a);
+    const topResistor = requireComponent(active.line, others.find(c => c.kind === 'R' && (c.n1 === topNode || c.n2 === topNode)), '集电极或漏极负载电阻');
+    const supplyNode = topResistor.n1 === topNode ? topResistor.n2 : topResistor.n1;
+    const sources = others.filter(c => c.kind === 'V');
+    const hasNode = (c, node) => c.n1 === node || c.n2 === node;
+    const supplySource = requireComponent(active.line, sources.find(c => hasNode(c, supplyNode) && hasNode(c, bottom)), '主电源');
+    const inputSource = requireComponent(active.line, sources.find(c => c !== supplySource && hasNode(c, bottom)), '输入信号源');
+    const inputNode = inputSource.n1 === bottom ? inputSource.n2 : inputSource.n1;
+    const couplingInput = requireComponent(active.line, others.find(c => c.kind === 'C' && hasNode(c, ctrlNode) && !hasNode(c, topNode)), '输入耦合电容');
+    const inputCapNode = couplingInput.n1 === ctrlNode ? couplingInput.n2 : couplingInput.n1;
+    const biasTop = others.find(c => c !== topResistor && isBetween(c, supplyNode, ctrlNode));
+    const biasBottom = others.find(c => c.kind === 'R' && isBetween(c, ctrlNode, bottom) && c !== topResistor);
+    const emitterResistor = others.find(c => c.kind === 'R' && isBetween(c, bottomNode, bottom));
+    const outputCap = others.find(c => c.kind === 'C' && hasNode(c, topNode));
+    const outputNode = outputCap ? (outputCap.n1 === topNode ? outputCap.n2 : outputCap.n1) : null;
+    const load = outputNode && others.find(c => c.kind === 'R' && isBetween(c, outputNode, bottom));
+    if (!biasTop || !biasBottom || !emitterResistor || !outputCap || !load) {
+        fail(active.line, `${active.name} 所在放大电路的自动布局需要完整的偏置、输入/输出耦合与负载支路`);
+    }
+    const canvas = createCanvas();
+    const groundY = 530;
+    const railY = 50;
+    const baseY = 300;
+    const qx = 440, qy = baseY;
+    const q = canvas.add(active.name, active.kind, active.value, qx, qy, 0,
+        { labelX: 32, labelY: -2, labelAnchor: 'start' });
+    const qCtrl = canvas.pin(q, isBJT ? 'B' : 'G');
+    const qTop = canvas.pin(q, isBJT ? 'C' : 'D');
+    const qBottom = canvas.pin(q, isBJT ? 'E' : 'S');
+
+    // 电源与输入源。
+    const supplyX = 70, inputX = 185;
+    const supply = canvas.add(supplySource.name, 'V', supplySource.value, supplyX, (railY + groundY) / 2, sourceAngle(supplySource, supplyNode));
+    const supplyPin1 = canvas.pin(supply, '1'), supplyPin2 = canvas.pin(supply, '2');
+    const supplyTop = supplySource.n1 === supplyNode ? supplyPin1 : supplyPin2;
+    const supplyBottom = supplySource.n1 === supplyNode ? supplyPin2 : supplyPin1;
+    canvas.path([[supplyTop.x, railY], [supplyTop.x, supplyTop.y]]);
+    canvas.path([[supplyBottom.x, supplyBottom.y], [supplyBottom.x, groundY]]);
+    const input = canvas.add(inputSource.name, 'V', inputSource.value, inputX, (baseY + groundY) / 2, sourceAngle(inputSource, inputNode));
+    const inputPin1 = canvas.pin(input, '1'), inputPin2 = canvas.pin(input, '2');
+    const inputTop = inputSource.n1 === inputNode ? inputPin1 : inputPin2;
+    const inputBottom = inputSource.n1 === inputNode ? inputPin2 : inputPin1;
+    canvas.path([[inputTop.x, baseY], [inputTop.x, inputTop.y]]);
+    canvas.path([[inputBottom.x, inputBottom.y], [inputBottom.x, groundY]]);
+    canvas.dot(inputTop.x, baseY);
+
+    // 基极/栅极分压支路与耦合电容。
+    const biasX = 330;
+    const rbTop = canvas.add(biasTop.name, biasTop.kind, biasTop.value, biasX, (railY + baseY) / 2, 90);
+    const rbBot = canvas.add(biasBottom.name, biasBottom.kind, biasBottom.value, biasX, (baseY + groundY) / 2, 90);
+    const rbTop1 = canvas.pin(rbTop, '1'), rbTop2 = canvas.pin(rbTop, '2');
+    const rbBot1 = canvas.pin(rbBot, '1'), rbBot2 = canvas.pin(rbBot, '2');
+    canvas.path([[biasX, railY], [biasX, rbTop1.y]]);
+    canvas.path([[biasX, rbTop2.y], [biasX, baseY]]);
+    canvas.path([[biasX, baseY], [biasX, rbBot1.y]]);
+    canvas.path([[biasX, rbBot2.y], [biasX, groundY]]);
+    canvas.dot(biasX, railY); canvas.dot(biasX, baseY);
+
+    const cinX = (inputTop.x + biasX) / 2;
+    const cin = canvas.add(couplingInput.name, couplingInput.kind, couplingInput.value, cinX, baseY, 0);
+    const cin1 = canvas.pin(cin, '1'), cin2 = canvas.pin(cin, '2');
+    canvas.segment(inputTop.x, baseY, cin1.x, cin1.y);
+    canvas.segment(cin2.x, cin2.y, biasX, baseY);
+    canvas.segment(biasX, baseY, qCtrl.x, qCtrl.y);
+    canvas.dot(biasX, baseY);
+
+    // 集电极/漏极电阻。
+    const collectorY = 225;
+    const rbLoad = canvas.add(topResistor.name, topResistor.kind, topResistor.value, qTop.x, (railY + collectorY) / 2, 90);
+    const rl1 = canvas.pin(rbLoad, '1'), rl2 = canvas.pin(rbLoad, '2');
+    canvas.segment(supplyTop.x, railY, rbLoad.cx, railY);
+    canvas.path([[rbLoad.cx, railY], [rl1.x, rl1.y]]);
+    canvas.path([[rl2.x, rl2.y], [qTop.x, qTop.y]]);
+    canvas.dot(qTop.x, collectorY);
+
+    // 发射极/源极电阻。
+    const re = canvas.add(emitterResistor.name, emitterResistor.kind, emitterResistor.value, qBottom.x, (qBottom.y + groundY) / 2, 90);
+    const re1 = canvas.pin(re, '1'), re2 = canvas.pin(re, '2');
+    canvas.path([[qBottom.x, qBottom.y], [qBottom.x, re1.y]]);
+    canvas.path([[re2.x, re2.y], [re2.x, groundY]]);
+
+    // 输出耦合与负载。
+    const cout = canvas.add(outputCap.name, outputCap.kind, outputCap.value, (qTop.x + 630) / 2, collectorY, 0);
+    const cout1 = canvas.pin(cout, '1'), cout2 = canvas.pin(cout, '2');
+    canvas.segment(qTop.x, collectorY, cout1.x, cout1.y);
+    const outX = 630;
+    canvas.segment(cout2.x, cout2.y, outX, collectorY);
+    const rout = canvas.add(load.name, load.kind, load.value, outX, (collectorY + groundY) / 2, 90);
+    const rout1 = canvas.pin(rout, '1'), rout2 = canvas.pin(rout, '2');
+    canvas.path([[outX, collectorY], [outX, rout1.y]]);
+    canvas.path([[rout2.x, rout2.y], [rout2.x, groundY]]);
+    canvas.dot(outX, collectorY);
+    canvas.node('out', outX, collectorY);
+
+    // 地母线。
+    canvas.segment(supplyBottom.x, groundY, outX, groundY);
+    for (const x of [inputBottom.x, biasX, re2.x, outX]) {
+        if (x > supplyBottom.x && x < outX) canvas.dot(x, groundY);
+    }
+    const groundX = 365;
+    canvas.dot(groundX, groundY);
+    if (visibleName(top)) canvas.node(top, supplyTop.x, railY);
+    if (visibleName(inputNode)) canvas.node(inputNode, inputTop.x, baseY);
+    return canvas.finish({ ground: { x: groundX, y: groundY }, top: { x: supplyTop.x, y: railY }, bottomSpan: [supplyBottom.x, outX], topSpan: [supplyTop.x, supplyTop.x] });
+}
+
+function sourceAngle(source, positiveNode) {
+    return source.n1 === positiveNode ? 90 : 270;
+}
+
+function isOpampMacro(parsed, e1, e2, bottom) {
+    const resistor = parsed.components.filter(c => c.kind === 'R');
+    const capacitors = parsed.components.filter(c => c.kind === 'C');
+    const pole = e2.nodes[2];
+    return e1.nodes[1] === bottom && e1.nodes[2] === bottom
+        && e2.nodes[1] === bottom && e2.nodes[3] === bottom
+        && resistor.some(c => (c.n1 === e1.nodes[0] && c.n2 === pole) || (c.n2 === e1.nodes[0] && c.n1 === pole))
+        && capacitors.some(c => (c.n1 === pole && c.n2 === bottom) || (c.n2 === pole && c.n1 === bottom));
+}
+
+function layoutOpampAmplifier(parsed, e1, e2, bottom) {
+    const { components } = parsed;
+    const other = components.filter(c => c.kind !== 'E' && c.kind !== 'R' && c.kind !== 'C');
+    // 输入、反馈、负载电阻从完整模型中取出；RP/CP 与两级 E 源是运放宏模型内部结构。
+    const resistors = components.filter(c => c.kind === 'R');
+    const capacitors = components.filter(c => c.kind === 'C');
+    const pole = e2.nodes[2];
+    const rp = resistors.find(c => (c.n1 === e1.nodes[0] && c.n2 === pole) || (c.n2 === e1.nodes[0] && c.n1 === pole));
+    const cp = capacitors.find(c => (c.n1 === pole && c.n2 === bottom) || (c.n2 === pole && c.n1 === bottom));
+    const v = other.find(c => c.kind === 'V');
+    if (!v || !rp || !cp) fail(e1.line, '运放宏模型缺少输入电源或内部极点元件');
+    const inputNode = v.n1 === bottom ? v.n2 : v.n1;
+    const invNode = e1.nodes[3], outNode = e2.nodes[0];
+    const isBetween = (c, a, b) => (c.n1 === a && c.n2 === b) || (c.n1 === b && c.n2 === a);
+    const rin = resistors.find(c => isBetween(c, invNode, inputNode));
+    const rf = resistors.find(c => isBetween(c, invNode, outNode));
+    const rl = resistors.find(c => isBetween(c, outNode, bottom));
+    if (!rin || !rf || !rl) fail(e1.line, '反相运放电路缺少输入电阻、反馈电阻或负载电阻');
+
+    const canvas = createCanvas();
+    const groundY = 500;
+    const opX = 400, opY = 205;
+    const op = canvas.add('OPAMP', 'OPAMP', 'OPAMP', opX, opY, 0,
+        { labelX: 0, labelY: -44, labelAnchor: 'middle' });
+    const invPin = canvas.pin(op, 'IN-'), plusPin = canvas.pin(op, 'IN+'), outPin = canvas.pin(op, 'OUT');
+    const rowY = invPin.y;
+    // 输入电源与 RIN。
+    const vx = 70;
+    const source = canvas.add(v.name, 'V', v.value, vx, (rowY + groundY) / 2, 90);
+    const vp1 = canvas.pin(source, '1'), vp2 = canvas.pin(source, '2');
+    const vPositive = v.n1 === bottom ? vp2 : vp1;
+    const vNegative = v.n1 === bottom ? vp1 : vp2;
+    const inNode = { x: vx, y: rowY };
+    if (vPositive.y !== rowY) canvas.segment(vx, rowY, vx, vPositive.y);
+    canvas.segment(vx, vNegative.y, vx, groundY);
+    const invX = 285;
+    const rinPoint = canvas.add(rin.name, 'R', rin.value, (vx + invX) / 2, rowY, 0);
+    const rin1 = canvas.pin(rinPoint, '1'), rin2 = canvas.pin(rinPoint, '2');
+    canvas.segment(vx, rowY, rin1.x, rowY);
+    canvas.segment(rin2.x, rowY, invPin.x, invPin.y);
+    canvas.dot(invX, rowY);
+
+    // 反馈电阻 RF 沿上方回到反相输入节点。
+    const fbY = 90;
+    const outX = 600, outY = outPin.y;
+    const fbPoint = canvas.add(rf.name, 'R', rf.value, (invX + outX) / 2, fbY, 0);
+    const rf1 = canvas.pin(fbPoint, '1'), rf2 = canvas.pin(fbPoint, '2');
+    canvas.path([[invX, rowY], [invX, fbY], [rf1.x, fbY]]);
+    canvas.path([[rf2.x, fbY], [outX, fbY], [outX, outY]]);
+
+    // 运放输出与负载。
+    canvas.segment(outPin.x, outPin.y, outX, outY);
+    canvas.dot(outX, outY);
+    const rlPoint = canvas.add(rl.name, 'R', rl.value, outX, (outY + groundY) / 2, 90);
+    const rl1 = canvas.pin(rlPoint, '1'), rl2 = canvas.pin(rlPoint, '2');
+    canvas.path([[outX, outY], [outX, rl1.y]]);
+    canvas.path([[rl2.x, rl2.y], [outX, groundY]]);
+
+    // 同相输入端接地，并汇入底部地母线。
+    canvas.path([[plusPin.x, plusPin.y], [plusPin.x, groundY]]);
+    canvas.segment(vx, groundY, outX, groundY);
+    for (const x of [plusPin.x, outX]) if (x > vx && x < outX) canvas.dot(x, groundY);
+    const groundX = plusPin.x;
+    canvas.dot(groundX, groundY);
+    canvas.node('out', outX, outY);
+    return canvas.finish({ ground: { x: groundX, y: groundY }, top: inNode, bottomSpan: [vx, outX], topSpan: [vx, outX] });
+}
+
+function layoutControlled(parsed, top, bottom) {
+    const { components } = parsed;
+    const sources = components.filter(c => c.kind === 'E');
+    if (sources.length !== 2) fail(components[0].line, '含受控源的自动布局当前支持两级 E 源级联电路');
+    const [e1, e2] = sources;
+    if (isOpampMacro(parsed, e1, e2, bottom)) return layoutOpampAmplifier(parsed, e1, e2, bottom);
+    const other = components.filter(c => c.kind !== 'E');
+    const isBetween = (c, a, b) => (c.n1 === a && c.n2 === b) || (c.n1 === b && c.n2 === a);
+    const has = (c, node) => c.n1 === node || c.n2 === node;
+    const v = requireComponent(e1.line, other.find(c => c.kind === 'V'), '输入电源');
+    const resistor = other.filter(c => c.kind === 'R');
+    const capacitors = other.filter(c => c.kind === 'C');
+    const e1Out = e1.nodes[0], e2Out = e2.nodes[0];
+    // 反相器模板：输入 -> RIN -> E1 控制端，RF 跨接 E1，随后 RP/CP 滤波再进入 E2。
+    const feedback = resistor.find(c => isBetween(c, e1.nodes[3], e2Out)) ?? resistor.find(c => isBetween(c, e1.nodes[3], e2Out));
+    const rin = resistor.find(c => c !== feedback && has(c, e1.nodes[3]) && has(c, v.n1 === bottom ? v.n2 : v.n1));
+    const rp = resistor.find(c => c !== feedback && c !== rin && isBetween(c, e1Out, e2.nodes[2]));
+    const load = resistor.find(c => c !== feedback && c !== rin && c !== rp && isBetween(c, e2Out, bottom));
+    const cp = capacitors.find(c => isBetween(c, e2.nodes[2], bottom));
+    if (!feedback || !rin || !rp || !cp || !load) fail(e1.line, '受控源电路的自动布局需要完整输入、反馈、滤波和负载支路');
+    const canvas = createCanvas();
+    const groundY = 520;
+    const e1x = 310, e2x = 620, eY = 230;
+    const pE1 = canvas.add(e1.name, 'E', e1.value, e1x, eY, 0,
+        { labelX: 24, labelY: -2, labelAnchor: 'start' });
+    const pE2 = canvas.add(e2.name, 'E', e2.value, e2x, eY, 0,
+        { labelX: 24, labelY: -2, labelAnchor: 'start' });
+    const e1np = canvas.pin(pE1, 'N+'), e1nn = canvas.pin(pE1, 'N-');
+    const e1cp = canvas.pin(pE1, 'C+'), e1cn = canvas.pin(pE1, 'C-');
+    const e2np = canvas.pin(pE2, 'N+'), e2nn = canvas.pin(pE2, 'N-');
+    const e2cp = canvas.pin(pE2, 'C+'), e2cn = canvas.pin(pE2, 'C-');
+
+    // 输入电源与 RIN，接到 E1 控制负端。
+    const rowY = e1cn.y;
+    const input = canvas.add(v.name, 'V', v.value, 75, (rowY + groundY) / 2, 90);
+    const ip1 = canvas.pin(input, '1'), ip2 = canvas.pin(input, '2');
+    const inputPositive = v.n1 === bottom ? ip2 : ip1;
+    const inputNegative = v.n1 === bottom ? ip1 : ip2;
+    canvas.path([[inputPositive.x, rowY], [inputPositive.x, inputPositive.y]]);
+    canvas.path([[inputNegative.x, inputNegative.y], [inputNegative.x, groundY]]);
+    const inNode = { x: inputPositive.x, y: rowY };
+    centerLabel(canvas, 'in', inNode.x, inNode.y);
+    const rinPoint = canvas.add(rin.name, 'R', rin.value, (inNode.x + e1cn.x) / 2, rowY, 0);
+    const rin1 = canvas.pin(rinPoint, '1'), rin2 = canvas.pin(rinPoint, '2');
+    canvas.segment(inNode.x, rowY, rin1.x, rin1.y);
+    canvas.segment(rin2.x, rin2.y, e1cn.x, e1cn.y);
+    const invX = (rin2.x + e1cn.x) / 2;
+
+    // E1 输出经 RP 到 pole，再经 CP 到地，同时送 E2 控制正端。
+    const poleY = 120;
+    const poleX = 490;
+    const rpPoint = canvas.add(rp.name, 'R', rp.value, (e1np.x + poleX) / 2, poleY, 0);
+    const rp1 = canvas.pin(rpPoint, '1'), rp2 = canvas.pin(rpPoint, '2');
+    canvas.path([[e1np.x, e1np.y], [e1np.x, poleY], [rp1.x, poleY]]);
+    canvas.segment(rp2.x, poleY, poleX, poleY);
+    canvas.path([[poleX, poleY], [e2cp.x, poleY], [e2cp.x, e2cp.y]]);
+    canvas.dot(poleX, poleY);
+    const cpPoint = canvas.add(cp.name, 'C', cp.value, poleX, (poleY + groundY) / 2, 90);
+    const cp1 = canvas.pin(cpPoint, '1'), cp2 = canvas.pin(cpPoint, '2');
+    canvas.path([[poleX, poleY], [poleX, cp1.y]]);
+    canvas.path([[cp2.x, cp2.y], [cp2.x, groundY]]);
+
+    // 反馈 RF 从输出节点沿上方回到 inv。
+    const outY = 150;
+    const outX = 720;
+    canvas.path([[e2np.x, e2np.y], [e2np.x, outY], [outX, outY]]);
+    const rfPoint = canvas.add(feedback.name, 'R', feedback.value, (invX + outX) / 2, 90, 0);
+    const rf1 = canvas.pin(rfPoint, '1'), rf2 = canvas.pin(rfPoint, '2');
+    canvas.path([[invX, rowY], [invX, 90], [rf1.x, rf1.y]]);
+    canvas.segment(rf2.x, rf2.y, outX, 90);
+    canvas.path([[outX, 90], [outX, outY]]);
+    canvas.dot(invX, rowY);
+    canvas.dot(outX, outY);
+    canvas.node('out', outX, outY);
+
+    // 输出负载。
+    const rlPoint = canvas.add(load.name, 'R', load.value, outX, (outY + groundY) / 2, 90);
+    const rl1 = canvas.pin(rlPoint, '1'), rl2 = canvas.pin(rlPoint, '2');
+    canvas.path([[outX, outY], [outX, rl1.y]]);
+    canvas.path([[rl2.x, rl2.y], [rl2.x, groundY]]);
+
+    // 各接地端汇入地母线。
+    const e1GroundX = e1nn.x;
+    canvas.path([[e1nn.x, e1nn.y], [e1nn.x, groundY]]);
+    canvas.path([[e1cp.x, e1cp.y], [e1cp.x, 50], [35, 50], [35, groundY]]);
+    canvas.path([[e2cn.x, e2cn.y], [e2cn.x, groundY]]);
+    canvas.path([[e2nn.x, e2nn.y], [e2nn.x, groundY]]);
+    const leftGround = 35;
+    canvas.segment(leftGround, groundY, outX, groundY);
+    for (const x of [inputNegative.x, e1GroundX, poleX, e2cn.x, e2nn.x, outX]) {
+        if (x > leftGround && x < outX) canvas.dot(x, groundY);
+    }
+    const groundX = 430;
+    canvas.dot(groundX, groundY);
+    if (visibleName(e1.nodes[0])) canvas.node(e1.nodes[0], e1np.x, e1np.y);
+    if (visibleName(e1.nodes[2])) canvas.node(e1.nodes[2], e1cp.x, e1cp.y);
+    return canvas.finish({ ground: { x: groundX, y: groundY }, top: { x: inNode.x, y: inNode.y }, bottomSpan: [leftGround, outX], topSpan: [inNode.x, outX] });
+}
+
+function centerLabel(canvas, name, x, y) {
+    canvas.node(name, x, y);
+}
+
+export function layoutAdvanced(parsed, top, bottom) {
+    const kinds = new Set(parsed.components.map(c => c.kind));
+    if ([...kinds].some(kind => transistorKinds.has(kind))) return layoutTransistor(parsed, top, bottom);
+    if (kinds.has('E')) return layoutControlled(parsed, top, bottom);
+    return layoutBridge(parsed, top, bottom);
+}

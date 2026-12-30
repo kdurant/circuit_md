@@ -1,8 +1,11 @@
+import { layoutAdvanced } from './advanced.js';
+
 function fail(line, message) {
     throw new SyntaxError(`第 ${line} 行：${message}`);
 }
 
-const supported = new Set(['R', 'C', 'L', 'V', 'I', 'D']);
+const supported = new Set(['R', 'C', 'L', 'V', 'I', 'D', 'Q', 'M', 'E']);
+
 const units = { R: 'Ω', C: 'F', L: 'H', V: 'V', I: 'A' };
 const prefixes = { t: 'T', g: 'G', meg: 'M', k: 'k', m: 'm', u: 'µ', n: 'n', p: 'p', f: 'f' };
 const ignoredDirectives = /^\.(?:title|end|op|dc|ac|tran|noise|tf|pz|sens|four|meas|measure|model|param|options|option|temp|print|plot|probe|save|nodeset|ic|width|global|func|step|control)\b/i;
@@ -22,6 +25,23 @@ export function isSpiceSource(source) {
 
 function normalizeNode(token) {
     return /^(?:0|gnd)$/i.test(token) ? 'GND' : token;
+}
+
+function splitSpiceTokens(text) {
+    const tokens = [];
+    let current = '', depth = 0;
+    for (const char of text) {
+        if (char === '(') depth++;
+        if (char === ')') depth--;
+        if (/\s/.test(char) && depth === 0) {
+            if (current) tokens.push(current);
+            current = '';
+        } else {
+            current += char;
+        }
+    }
+    if (current) tokens.push(current);
+    return tokens;
 }
 
 function formatValue(raw, kind) {
@@ -58,6 +78,7 @@ function parseNetlist(source) {
     const nodeOrder = [];
     const nodeSet = new Set();
     const names = new Set();
+    const modelTypes = new Map();
     let title = '';
 
     const addNode = node => {
@@ -67,7 +88,17 @@ function parseNetlist(source) {
         }
     };
 
+    let inControl = false;
     for (const { text, line } of statements) {
+        if (inControl) {
+            if (/^\.endc\b/i.test(text)) inControl = false;
+            continue;
+        }
+        if (/^\.control\b/i.test(text)) {
+            inControl = true;
+            continue;
+        }
+        if (/^\.endc\b/i.test(text)) continue;
         if (text.startsWith('.')) {
             const command = text.split(/\s+/)[0].toLowerCase();
             if (command === '.end') break;
@@ -75,19 +106,48 @@ function parseNetlist(source) {
                 title = text.slice(6).trim();
                 continue;
             }
-            if (/^\.(?:subckt|ends|include|lib|control|endc)$/i.test(command)) {
+            if (command === '.model') {
+                const model = /^\.model\s+(\S+)\s+([A-Za-z]+)/i.exec(text);
+                if (model) modelTypes.set(model[1].toUpperCase(), model[2].toUpperCase());
+                continue;
+            }
+            if (/^\.(?:subckt|ends|include|lib)$/i.test(command)) {
                 fail(line, `暂不支持 SPICE 指令 ${text.split(/\s+/)[0]}`);
             }
             if (!ignoredDirectives.test(command)) fail(line, `无法识别的 SPICE 指令 ${text.split(/\s+/)[0]}`);
             continue;
         }
-        const tokens = text.split(/\s+/);
+        const tokens = splitSpiceTokens(text);
         const name = tokens[0];
         const type = name[0].toUpperCase();
         if (!supported.has(type)) fail(line, `暂不支持的 SPICE 元件 ${name}`);
         if (tokens.length < 4) fail(line, `${name} 的 SPICE 语句不完整，应为 ${type} 位号 节点1 节点2 参数`);
         if (names.has(name.toLowerCase())) fail(line, `SPICE 位号 ${name} 重复`);
         names.add(name.toLowerCase());
+        if (type === 'Q') {
+            if (tokens.length < 5) fail(line, `${name} 的 BJT 语句应为 Q 位号 集电极 基极 发射极 模型`);
+            const nodes = tokens.slice(1, 4).map(normalizeNode);
+            const model = tokens[4];
+            nodes.forEach(addNode);
+            components.push({ name, kind: 'NPN', type: 'Q', model, nodes, pinNames: ['C', 'B', 'E'], n1: nodes[0], n2: nodes[1], n3: nodes[2], value: model, line, order: components.length });
+            continue;
+        }
+        if (type === 'M') {
+            if (tokens.length < 6) fail(line, `${name} 的 MOS 语句应为 M 位号 漏极 栅极 源极 体端 模型`);
+            const nodes = [tokens[1], tokens[2], tokens[3], tokens[4]].map(normalizeNode);
+            if (nodes[3] !== nodes[2]) fail(line, `暂不支持 ${name} 的体端与源端分开连接`);
+            const model = tokens[5];
+            [nodes[0], nodes[1], nodes[2]].forEach(addNode);
+            components.push({ name, kind: 'NMOS', type: 'M', model, nodes: nodes.slice(0, 3), pinNames: ['D', 'G', 'S'], n1: nodes[0], n2: nodes[1], n3: nodes[2], value: model, line, order: components.length });
+            continue;
+        }
+        if (type === 'E') {
+            if (tokens.length < 6) fail(line, `${name} 的压控电压源语句应为 E 位号 输出正 输出负 控制正 控制负 增益`);
+            const nodes = tokens.slice(1, 5).map(normalizeNode);
+            nodes.forEach(addNode);
+            components.push({ name, kind: 'E', type: 'E', nodes, pinNames: ['N+', 'N-', 'C+', 'C-'], n1: nodes[0], n2: nodes[1], n3: nodes[2], n4: nodes[3], value: tokens[5], line, order: components.length });
+            continue;
+        }
         const n1 = normalizeNode(tokens[1]);
         const n2 = normalizeNode(tokens[2]);
         let value;
@@ -95,32 +155,42 @@ function parseNetlist(source) {
             value = tokens[3];
         } else if (type === 'V' || type === 'I') {
             const rest = tokens.slice(3);
-            let raw = rest[0];
-            if (/^dc$/i.test(raw) && rest[1] !== undefined) raw = rest[1];
-            else if (/^ac$/i.test(raw) && rest[1] !== undefined) raw = rest[1];
-            value = formatValue(raw, type);
+            const waveform = rest.find(token => /^[A-Za-z]+\(/i.test(token));
+            if (waveform) {
+                value = /^([A-Za-z]+)\(/i.exec(waveform)[1].toUpperCase();
+            } else {
+                let raw = rest[0];
+                if (/^dc$/i.test(raw) && rest[1] !== undefined) raw = rest[1];
+                else if (/^ac$/i.test(raw) && rest[1] !== undefined) raw = rest[1];
+                value = formatValue(raw, type);
+            }
         } else {
             value = formatValue(tokens[3], type);
         }
         addNode(n1);
         addNode(n2);
-        components.push({ name, kind: type, type, n1, n2, value, line, order: components.length });
+        components.push({ name, kind: type, type, n1, n2, nodes: [n1, n2], pinNames: ['1', '2'], value, line, order: components.length });
     }
 
     if (!components.length) fail(statements.at(-1)?.line ?? 1, 'SPICE 网表中没有可绘制的元件');
+    for (const component of components) {
+        if (component.type === 'Q') component.kind = modelTypes.get(component.model.toUpperCase()) === 'PNP' ? 'PNP' : 'NPN';
+        if (component.type === 'M') component.kind = modelTypes.get(component.model.toUpperCase()) === 'PMOS' ? 'PMOS' : 'NMOS';
+    }
     return { title, components, nodeOrder, nodeSet };
 }
 
 function buildNetlist({ components, nodeOrder }) {
     const pinsByNode = new Map(nodeOrder.map(node => [node, []]));
     for (const component of components) {
-        pinsByNode.get(component.n1).push(`${component.name}.1`);
-        pinsByNode.get(component.n2).push(`${component.name}.2`);
+        component.nodes.forEach((node, index) => {
+            pinsByNode.get(node).push(`${component.name}.${component.pinNames[index]}`);
+        });
     }
     return {
-        components: components.map(({ name, kind, value, n1, n2 }) => ({
+        components: components.map(({ name, kind, value, nodes, pinNames }) => ({
             name, kind, value,
-            pins: [{ name: '1', net: n1 }, { name: '2', net: n2 }]
+            pins: nodes.map((node, index) => ({ name: pinNames[index], net: node }))
         })),
         nets: nodeOrder.map(node => ({ name: node, aliases: [], pins: pinsByNode.get(node).sort() }))
     };
@@ -153,8 +223,14 @@ function chooseTerminals(parsed) {
     // 检查主电路是否全部连通。
     const adjacency = new Map(nodeOrder.map(node => [node, []]));
     for (const component of components) {
-        adjacency.get(component.n1).push(component.n2);
-        adjacency.get(component.n2).push(component.n1);
+        const nodes = component.nodes ?? [component.n1, component.n2];
+        for (let i = 0; i < nodes.length; i++) {
+            for (let j = i + 1; j < nodes.length; j++) {
+                if (nodes[i] === nodes[j]) continue;
+                adjacency.get(nodes[i]).push(nodes[j]);
+                adjacency.get(nodes[j]).push(nodes[i]);
+            }
+        }
     }
     const seen = new Set([top]);
     for (const node of seen) for (const next of adjacency.get(node)) seen.add(next);
@@ -283,7 +359,7 @@ function layoutTree(tree) {
     if (tree.type === 'leaf') {
         const edge = tree.edge;
         const labelWidth = textWidth(edge.value);
-        const width = Math.max(136, 2 * (30 + labelWidth + 8));
+        const width = Math.max(136, 2 * (24 + labelWidth + 8));
         const anchor = width / 2;
         const pin1Top = edge.n1 === tree.top;
         return {
@@ -369,8 +445,19 @@ function visibleNode(name) {
 export function parseSpice(source, options = {}) {
     const parsed = parseNetlist(source);
     const { top, bottom } = chooseTerminals(parsed);
-    const tree = buildTree(parsed, parsed.components.map(component => component.order), top, bottom);
-    const block = layoutTree(tree);
+    const allTwoPin = parsed.components.every(component => ['R', 'C', 'L', 'V', 'I', 'D'].includes(component.kind));
+    let block;
+    if (allTwoPin) {
+        try {
+            const tree = buildTree(parsed, parsed.components.map(component => component.order), top, bottom);
+            block = layoutTree(tree);
+        } catch (error) {
+            if (!(error instanceof SyntaxError) || !/非串并联/.test(error.message)) throw error;
+            block = layoutAdvanced(parsed, top, bottom);
+        }
+    } else {
+        block = layoutAdvanced(parsed, top, bottom);
+    }
     const leftPad = 28, rightPad = 28, topPad = 34;
     const ground = bottom === 'GND';
     const bottomPad = ground ? 42 : 24;
@@ -384,8 +471,9 @@ export function parseSpice(source, options = {}) {
         labels: []
     };
     const dedupeDots = list => [...new Map(list.map(([x, y]) => [`${x.toFixed(2)},${y.toFixed(2)}`, [x, y]])).values()];
-    if (visibleNode(top)) {
-        layout.labels.push({ text: top, x: block.topSpan[0] + leftPad, y: topPad - 12, anchor: 'start' });
+    if (visibleNode(top) && !block.hideTopLabel) {
+        const topPosition = block.topNode ?? { x: block.topSpan[0], y: 0 };
+        layout.labels.push({ text: top, x: topPosition.x + leftPad, y: topPosition.y + topPad - 12, anchor: 'start' });
     }
     for (const node of block.internal) {
         if (visibleNode(node.name)) {
