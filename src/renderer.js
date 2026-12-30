@@ -27,7 +27,8 @@ function drawPoint(point) {
     const labelX = point.labelX ?? defaultX;
     const labelY = point.labelY ?? -4;
     const labelAnchor = point.labelAnchor ?? 'start';
-    const label = `<tspan x="${labelX}" y="${labelY}" font-weight="600">${escapeXml(value)}</tspan>`;
+    const labelText = point.showReference ? `${name} ${value}` : value;
+    const label = `<tspan x="${labelX}" y="${labelY}" font-weight="600">${escapeXml(labelText)}</tspan>`;
     return `${shape}<text fill="${fieldColor}" stroke="none" text-anchor="${labelAnchor}">${label}</text>`;
 }
 

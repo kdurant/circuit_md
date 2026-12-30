@@ -5854,7 +5854,7 @@ function createCanvas() {
       point.labelAnchor = "start";
     }
     components.push(point);
-    const lw = textWidth(value);
+    const lw = textWidth(point.showReference ? `${name} ${value}` : value);
     if (kind === "OPAMP") {
       touch(x - 58, y - 44);
       touch(x + 60, y + 44);
@@ -5865,9 +5865,12 @@ function createCanvas() {
       touch(x - 58, y - 40);
       touch(x + 42 + lw + 8, y + 40);
     } else if (point.horizontalLabel || Math.abs(angle % 180) === 0) {
-      const half = halfLength(kind);
+      const half = Math.max(halfLength(kind), point.showReference ? lw / 2 : 0);
       touch(x - half - 8, y - 42);
       touch(x + half + 8, y + 24);
+    } else if (point.showReference) {
+      touch(x - 24, y - 40);
+      touch(x + point.labelX + lw + 8, y + 40);
     } else {
       touch(x - 38, y - 40);
       touch(x + 30 + lw + 8, y + 40);
@@ -5886,8 +5889,9 @@ function createCanvas() {
   function dot(x, y) {
     dots.push([x, y]);
   }
-  function node(name, x, y) {
-    internal.push({ name, x, y });
+  function node(name, x, y, options = {}) {
+    internal.push({ name, x, y, ...options });
+    if (options.labelOffsetY !== void 0 && visibleName(name)) touch(x + 10 + textWidth(name), y + options.labelOffsetY);
   }
   function pin(point, name) {
     const angle = point.angle ?? 0;
@@ -5939,103 +5943,125 @@ function requireComponent(line, component, description) {
   if (!component) fail(line, `\u65E0\u6CD5\u8BC6\u522B\u7535\u8DEF\u7ED3\u6784\uFF1A\u7F3A\u5C11${description}`);
   return component;
 }
-function layoutLayeredNetwork(parsed, levels, topNode, bottom) {
+function layoutLayeredNetwork(parsed, bottom) {
   const { components, nodeOrder } = parsed;
-  const nodes = nodeOrder.filter((node) => node !== bottom);
+  const collator = new Intl.Collator("en", { numeric: true });
+  const compareNames = (a, b) => collator.compare(a, b) || (a < b ? -1 : Number(a > b));
+  const nodes = nodeOrder.filter((node) => node !== bottom).sort(compareNames);
   const nodeIndex = new Map(nodes.map((node, index) => [node, index]));
-  const vertical = components.filter((comp) => comp.n1 === bottom !== (comp.n2 === bottom));
-  const horizontal = components.filter((comp) => comp.n1 !== bottom && comp.n2 !== bottom);
-  const nodeOf = (comp) => comp.n1 === bottom ? comp.n2 : comp.n1;
-  vertical.sort((a, b) => nodeIndex.get(nodeOf(a)) - nodeIndex.get(nodeOf(b)) || a.order - b.order);
-  const columnGap = 150;
-  vertical.forEach((comp, index) => {
-    comp.layeredX = index * columnGap;
-  });
-  const columnsByNode = new Map(nodes.map((node) => [node, []]));
-  for (const comp of vertical) columnsByNode.get(nodeOf(comp)).push(comp.layeredX);
-  const anchors = /* @__PURE__ */ new Map();
-  for (const node of nodes) {
-    const cols = columnsByNode.get(node);
-    if (!cols.length) fail(components[0].line, `\u8282\u70B9 ${node} \u6CA1\u6709\u901A\u5411\u5730\u7684\u652F\u8DEF\uFF0C\u65E0\u6CD5\u6309\u5206\u5C42\u89C4\u5219\u5E03\u5C40`);
-    anchors.set(node, (Math.min(...cols) + Math.max(...cols)) / 2);
+  const groundBranches = nodes.map(() => []);
+  const pairs = /* @__PURE__ */ new Map();
+  const labelWidth = (comp) => textWidth(`${comp.name} ${comp.value}`);
+  const isSource = (comp) => comp.kind === "V" || comp.kind === "I";
+  const ordered = [...components].sort((a, b) => Number(isSource(a)) - Number(isSource(b)) || compareNames(a.name, b.name));
+  for (const comp of ordered) {
+    if (comp.n1 === comp.n2) fail(comp.line, `\u6682\u4E0D\u652F\u6301 ${comp.name} \u7684\u4E24\u4E2A\u5F15\u811A\u63A5\u5230\u540C\u4E00\u8282\u70B9`);
+    if (comp.n1 === bottom || comp.n2 === bottom) {
+      const node = comp.n1 === bottom ? comp.n2 : comp.n1;
+      groundBranches[nodeIndex.get(node)].push(comp);
+      continue;
+    }
+    const [left, right] = [nodeIndex.get(comp.n1), nodeIndex.get(comp.n2)].sort((a, b) => a - b);
+    const key = `${left}:${right}`;
+    if (!pairs.has(key)) pairs.set(key, { left, right, branches: [] });
+    pairs.get(key).branches.push(comp);
   }
+  const groups = [...pairs.values()].sort((a, b) => a.left - b.left || a.right - b.right);
+  const gapWidths = nodes.map(() => 0);
+  for (const { left, branches } of groups) {
+    for (const comp of branches) {
+      gapWidths[left] = Math.max(gapWidths[left], 2 * halfLength(comp.kind) + 32, labelWidth(comp) + 32);
+    }
+  }
+  const columnLabelSpace = (comp) => labelGap(comp.kind) + labelWidth(comp);
+  let nextX = 0;
+  const columnsByNode = groundBranches.map((branches, index) => {
+    if (!branches.length) fail(components[0].line, `\u8282\u70B9 ${nodes[index]} \u6CA1\u6709\u901A\u5411\u5730\u7684\u652F\u8DEF\uFF0C\u65E0\u6CD5\u6309\u5206\u5C42\u89C4\u5219\u5E03\u5C40`);
+    return branches.map((comp, column) => {
+      const x = nextX;
+      const layoutGap = column === branches.length - 1 ? gapWidths[index] : 0;
+      const nodeLabelSpace = column === 0 && visibleName(nodes[index]) ? textWidth(nodes[index]) + 28 : 0;
+      nextX += Math.max(columnLabelSpace(comp) + 32, layoutGap, nodeLabelSpace);
+      return { comp, x };
+    });
+  });
   const canvas = createCanvas();
-  const nodeRowY = 260, groundY = 460;
-  horizontal.sort((a, b) => {
-    const keyA = Math.min(nodeIndex.get(a.n1), nodeIndex.get(a.n2));
-    const keyB = Math.min(nodeIndex.get(b.n1), nodeIndex.get(b.n2));
-    return keyA - keyB || a.order - b.order;
-  });
-  const tracks = horizontal.map((comp, index) => {
-    let leftNode = comp.n1, rightNode = comp.n2;
-    let xLeft = anchors.get(leftNode), xRight = anchors.get(rightNode);
-    if (xLeft > xRight) {
-      [leftNode, rightNode] = [rightNode, leftNode];
-      [xLeft, xRight] = [xRight, xLeft];
-    }
-    const y = nodeRowY - 58 - (horizontal.length - 1 - index) * 72;
-    return { comp, leftNode, rightNode, xLeft, xRight, y };
-  });
-  const topmostTrack = /* @__PURE__ */ new Map();
-  for (const track of tracks) {
-    for (const node of [track.leftNode, track.rightNode]) {
-      if (!topmostTrack.has(node) || track.y < topmostTrack.get(node)) topmostTrack.set(node, track.y);
+  const nodeRowY = 0, groundY = 128;
+  const trackSpans = [];
+  const trunks = /* @__PURE__ */ new Map();
+  const directPorts = /* @__PURE__ */ new Map();
+  for (const { left, right, branches } of groups) {
+    const xLeft = columnsByNode[left].at(-1).x;
+    const xRight = columnsByNode[right][0].x;
+    const centerX = (xLeft + columnsByNode[left + 1][0].x) / 2;
+    let track = right === left + 1 ? -1 : 0;
+    for (const comp of branches) {
+      let y = nodeRowY;
+      if (track === -1) {
+        for (const x of [xLeft, xRight]) directPorts.set(x, (directPorts.get(x) ?? 0) + 1);
+      } else {
+        while (trackSpans[track]?.some(([start, end]) => xLeft <= end && start <= xRight)) track++;
+        (trackSpans[track] ??= []).push([xLeft, xRight]);
+        y -= (track + 1) * 54;
+        for (const x of [xLeft, xRight]) {
+          if (!trunks.has(x)) trunks.set(x, []);
+          trunks.get(x).push(y);
+        }
+      }
+      const pin1Left = comp.n1 === nodes[left];
+      const point = canvas.add(
+        comp.name,
+        comp.kind,
+        comp.value,
+        centerX,
+        y,
+        pin1Left ? 0 : 180,
+        { showReference: true }
+      );
+      canvas.segment(xLeft, y, canvas.pin(point, pin1Left ? 1 : 2).x, y);
+      canvas.segment(canvas.pin(point, pin1Left ? 2 : 1).x, y, xRight, y);
+      track++;
     }
   }
-  const allColumns = vertical.map((comp) => comp.layeredX);
-  const minColumn = Math.min(...allColumns), maxColumn = Math.max(...allColumns);
-  for (const node of nodes) {
-    const cols = columnsByNode.get(node);
-    const min = Math.min(...cols), max = Math.max(...cols);
+  const minColumn = columnsByNode[0][0].x, maxColumn = columnsByNode.at(-1).at(-1).x;
+  const centerY = (nodeRowY + groundY) / 2;
+  for (const [index, columns] of columnsByNode.entries()) {
+    const min = columns[0].x, max = columns.at(-1).x;
     if (max > min) canvas.segment(min, nodeRowY, max, nodeRowY);
-    for (const x of cols) if (x > min && x < max) canvas.dot(x, nodeRowY);
-    const anchor = anchors.get(node);
-    if (topmostTrack.has(node)) {
-      canvas.segment(anchor, nodeRowY, anchor, topmostTrack.get(node));
-      if (max > min) canvas.dot(anchor, nodeRowY);
+    for (const { comp, x } of columns) {
+      const pin1Top = comp.n1 !== bottom;
+      const point = canvas.add(
+        comp.name,
+        comp.kind,
+        comp.value,
+        x,
+        centerY,
+        pin1Top ? 90 : 270,
+        { showReference: true }
+      );
+      canvas.segment(x, nodeRowY, x, canvas.pin(point, pin1Top ? 1 : 2).y);
+      canvas.segment(x, canvas.pin(point, pin1Top ? 2 : 1).y, x, groundY);
+      if (x > minColumn && x < maxColumn) canvas.dot(x, groundY);
+      const rows = trunks.get(x);
+      if (rows) {
+        const highest = Math.min(...rows);
+        canvas.segment(x, nodeRowY, x, highest);
+        for (const y of rows) if (y !== highest) canvas.dot(x, y);
+      }
+      const degree = 1 + Number(x > min) + Number(x < max) + (directPorts.get(x) ?? 0) + Number(Boolean(rows));
+      if (degree > 2) canvas.dot(x, nodeRowY);
     }
+    canvas.node(nodes[index], min, nodeRowY, { dot: false, labelOffsetY: 22 });
   }
-  for (const comp of vertical) {
-    const node = nodeOf(comp);
-    const x = comp.layeredX;
-    const anchor = anchors.get(node);
-    const centerY = (nodeRowY + groundY) / 2;
-    const angle = comp.n1 === node ? 90 : 270;
-    const options = x < anchor - 0.01 ? { labelX: -labelGap(comp.kind), labelY: -4, labelAnchor: "end" } : {};
-    const point = canvas.add(comp.name, comp.kind, comp.value, x, centerY, angle, options);
-    const p1 = canvas.pin(point, "1"), p2 = canvas.pin(point, "2");
-    const topPin = comp.n1 === node ? p1 : p2;
-    const bottomPin = comp.n1 === node ? p2 : p1;
-    canvas.segment(x, nodeRowY, x, topPin.y);
-    canvas.segment(x, bottomPin.y, x, groundY);
-  }
-  for (const { comp, leftNode, xLeft, xRight, y } of tracks) {
-    const centerX = (xLeft + xRight) / 2;
-    const angle = comp.n1 === leftNode ? 0 : 180;
-    const point = canvas.add(comp.name, comp.kind, comp.value, centerX, y, angle);
-    const p1 = canvas.pin(point, "1"), p2 = canvas.pin(point, "2");
-    const leftPin = comp.n1 === leftNode ? p1 : p2;
-    const rightPin = comp.n1 === leftNode ? p2 : p1;
-    canvas.segment(xLeft, y, leftPin.x, y);
-    canvas.segment(rightPin.x, y, xRight, y);
-    for (const node of [leftNode, comp.n1 === leftNode ? comp.n2 : comp.n1]) {
-      const topY = topmostTrack.get(node);
-      if (y > topY + 0.01) canvas.dot(anchors.get(node), y);
-    }
-  }
-  canvas.segment(minColumn, groundY, maxColumn, groundY);
-  for (const x of allColumns) if (x > minColumn && x < maxColumn) canvas.dot(x, groundY);
-  for (const node of nodes) {
-    if (node !== topNode && visibleName(node)) canvas.node(node, anchors.get(node), nodeRowY);
-  }
+  if (minColumn !== maxColumn) canvas.segment(minColumn, groundY, maxColumn, groundY);
   const groundX = (minColumn + maxColumn) / 2;
-  const topAnchor = anchors.get(topNode);
-  return canvas.finish({
+  const block2 = canvas.finish({
     ground: { x: groundX, y: groundY },
-    top: { x: topAnchor + 8, y: nodeRowY + 4 },
-    bottomSpan: [minColumn, maxColumn],
-    topSpan: [topAnchor, topAnchor]
+    top: { x: minColumn, y: nodeRowY },
+    bottomSpan: [minColumn, maxColumn]
   });
+  block2.hideTopLabel = true;
+  return block2;
 }
 function layoutBridge(parsed, top, bottom) {
   const { components } = parsed;
@@ -6915,7 +6941,7 @@ function parseSpice(source, options = {}) {
     const levels = assignLevels(parsed, bottom);
     const nonGroundLevels = new Set(parsed.nodeOrder.filter((node) => node !== bottom).map((node) => levels.get(node)));
     if (nonGroundLevels.size === 1 && nonGroundLevels.has(1)) {
-      block2 = layoutLayeredNetwork(parsed, levels, top, bottom);
+      block2 = layoutLayeredNetwork(parsed, bottom);
     } else {
       try {
         const tree = buildTree(parsed, parsed.components.map((component) => component.order), top, bottom);
@@ -6952,8 +6978,8 @@ function parseSpice(source, options = {}) {
   }
   for (const node of block2.internal) {
     if (visibleNode(node.name)) {
-      layout.labels.push({ text: node.name, x: node.x + leftPad + 10, y: node.y + topPad - 8, anchor: "start" });
-      layout.dots.push([node.x + leftPad, node.y + topPad]);
+      layout.labels.push({ text: node.name, x: node.x + leftPad + 10, y: node.y + topPad + (node.labelOffsetY ?? -8), anchor: "start" });
+      if (node.dot !== false) layout.dots.push([node.x + leftPad, node.y + topPad]);
     }
   }
   if (ground) {
@@ -6996,7 +7022,8 @@ function drawPoint(point) {
   const labelX = point.labelX ?? defaultX;
   const labelY = point.labelY ?? -4;
   const labelAnchor = point.labelAnchor ?? "start";
-  const label = `<tspan x="${labelX}" y="${labelY}" font-weight="600">${escapeXml(value)}</tspan>`;
+  const labelText = point.showReference ? `${name} ${value}` : value;
+  const label = `<tspan x="${labelX}" y="${labelY}" font-weight="600">${escapeXml(labelText)}</tspan>`;
   return `${shape}<text fill="${fieldColor}" stroke="none" text-anchor="${labelAnchor}">${label}</text>`;
 }
 function drawSpice({ layout }) {

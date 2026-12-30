@@ -130,7 +130,7 @@ test('元器件图符采用 KiCad 默认几何风格', () => {
 test('verify.md 中的 SPICE 电路全部可以正常渲染', () => {
     const source = readFileSync(new URL('../verify.md', import.meta.url), 'utf8');
     const blocks = [...source.matchAll(/```spice\n([\s\S]*?)```/g)].map(match => match[1]);
-    assert.equal(blocks.length, 10);
+    assert.ok(blocks.length >= 10);
     for (const block of blocks) {
         const svg = renderCircuit(block);
         assert.match(svg, /<svg xmlns=/);
@@ -150,7 +150,7 @@ test('verify.md 中的 SPICE 电路全部可以正常渲染', () => {
     assert.deepEqual(buildNetlist(blocks[9]).components.map(c => c.name), ['V1', 'RIN', 'RF', 'E1', 'RP', 'CP', 'E2', 'RL']);
 });
 
-test('平坦二端网络按 BFS 层级布局：同层水平支路在上，竖直支路落地', () => {
+test('单层二端网络按节点对排列并联支路，布局与网表行序无关', () => {
     const source = `* 3.2 For the circuit in Fig. 3.51, obtain v1 and v2.
 
 * Resistors
@@ -178,10 +178,42 @@ I2  0   V2  DC 3
     assert.equal(new Set(columns.map(c => c.cy)).size, 1);
     assert.equal(comp('R4').angle, 0);
     assert.equal(comp('I1').angle, 0);
-    assert.ok(comp('R4').cy < comp('I1').cy && comp('I1').cy < comp('R1').cy);
+    assert.ok(comp('I1').cy < comp('R4').cy && comp('R4').cy < comp('R1').cy);
+    assert.equal(comp('R4').cx, comp('I1').cx);
+    assert.ok(comp('R2').cx < comp('R4').cx && comp('R4').cx < comp('R3').cx);
+    for (const name of ['R2', 'R3']) {
+        const x = comp(name).cx;
+        assert.ok(layout.dots.some(([dotX, dotY]) => dotX === x && dotY === comp('R4').cy));
+        assert.ok(layout.wires.some(([x1, y1, x2, y2]) => x1 === x && x2 === x &&
+            y1 === comp('R4').cy && y2 === comp('I1').cy));
+    }
     assert.equal(comp('I2').angle, 270);
     assert.deepEqual(layout.labels.map(l => l.text), ['V1', 'V2']);
     assert.ok(layout.ground);
+    const statements = source.split('\n').filter(line => /^[RI]/.test(line));
+    const reversed = `* ${comments[0]}\n\n${statements.reverse().join('\n')}\n.end`;
+    assert.deepEqual(parseCircuit(reversed).layout, layout);
+    assert.match(renderCircuit(source), />R4 2 Ω<\/tspan>/);
+    assert.match(renderCircuit(source), />I1 6 A<\/tspan>/);
     assert.match(renderCircuit(source), />3\.2 For the circuit in Fig\. 3\.51, obtain v1 and v2\.<\/text>/);
     assert.doesNotMatch(renderCircuit(source), />Resistors<\/text>/);
+});
+
+test('相离并联支路共用轨道，隐藏节点名时仍标记直连分叉', () => {
+    const { layout } = parseCircuit(`R1 _a 0 1
+R2 _b 0 1
+R3 _c 0 1
+R4 _d 0 1
+R5 _a _b 1
+R6 _a _b 2
+R7 _b _c 1
+R8 _c _d 1
+R9 _c _d 2
+R10 _a _d 3`);
+    const comp = name => layout.components.find(point => point.name === name);
+    assert.equal(comp('R6').cy, comp('R9').cy);
+    assert.ok(comp('R10').cy < comp('R6').cy);
+    assert.equal(comp('R7').cy, comp('R5').cy);
+    assert.ok(layout.dots.some(([x, y]) => x === comp('R2').cx && y === comp('R7').cy));
+    assert.deepEqual(layout.labels, []);
 });

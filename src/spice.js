@@ -516,7 +516,7 @@ export function parseSpice(source, options = {}) {
         const levels = assignLevels(parsed, bottom);
         const nonGroundLevels = new Set(parsed.nodeOrder.filter(node => node !== bottom).map(node => levels.get(node)));
         if (nonGroundLevels.size === 1 && nonGroundLevels.has(1)) {
-            block = layoutLayeredNetwork(parsed, levels, top, bottom);
+            block = layoutLayeredNetwork(parsed, bottom);
         } else {
             try {
                 const tree = buildTree(parsed, parsed.components.map(component => component.order), top, bottom);
@@ -552,8 +552,8 @@ export function parseSpice(source, options = {}) {
     }
     for (const node of block.internal) {
         if (visibleNode(node.name)) {
-            layout.labels.push({ text: node.name, x: node.x + leftPad + 10, y: node.y + topPad - 8, anchor: 'start' });
-            layout.dots.push([node.x + leftPad, node.y + topPad]);
+            layout.labels.push({ text: node.name, x: node.x + leftPad + 10, y: node.y + topPad + (node.labelOffsetY ?? -8), anchor: 'start' });
+            if (node.dot !== false) layout.dots.push([node.x + leftPad, node.y + topPad]);
         }
     }
     if (ground) {
