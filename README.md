@@ -13,6 +13,22 @@ npm run demo
 
 打开 <http://127.0.0.1:8080/>，编辑左侧 Markdown，右侧实时预览。Demo 提供 7 个 SPICE 示例和图鉴，点击图鉴可载入对应示例，右侧可下载 SVG。
 
+## VS Code 插件
+
+仓库提供可本地安装的 VS Code 扩展，在 VS Code 内置 Markdown 预览中直接渲染 `spice` 和 `circuit` 代码块：
+
+```sh
+code --install-extension vscode-extension/circuit-md-spice-0.1.2.vsix
+```
+
+安装后在 Markdown 文档中写入 SPICE 代码块，按 `Ctrl+Alt+V` 打开 Circuit MD 独立侧边预览，或在命令面板执行 `Circuit MD: 打开 SPICE 预览`。修改或保存文档时电路图会同步刷新。如果使用 VS Code 内置 Markdown 预览，执行 `Markdown: Open Preview to the Side` 即可（`Ctrl+K V` 可能被 Markdown Preview Enhanced 等其他插件占用）。卸载命令：
+
+```sh
+code --uninstall-extension circuit-md.circuit-md-spice
+```
+
+修改渲染核心后可用 `npm run build:extension` 重新打包扩展脚本，用 `npm run package:extension` 生成 VSIX。
+
 ## Markdown 用法
 
 在 Markdown 中使用 `spice` 代码块，或直接在 `circuit` 代码块中写入 SPICE 网表：
@@ -50,6 +66,8 @@ R1 Net-_R1-Pad1_ GND 2k
 - 不支持的器件、子电路 `.subckt`、未知指令、无法识别的非串并联网络和未连接的主电路会给出带行号的错误提示。
 
 ## 自动布局
+
+完整的布局选择流程、各类布局的坐标规则、标签与边距规则见 [docs/layout-rules.md](docs/layout-rules.md)。
 
 渲染器把网表视为以地为参考的图网络，按明确的拓扑规则布局：
 

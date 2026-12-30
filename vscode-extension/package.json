@@ -1,0 +1,44 @@
+{
+    "name": "circuit-md-spice",
+    "displayName": "Circuit MD - SPICE Markdown Preview",
+    "description": "在 VS Code 内置 Markdown 预览中渲染 SPICE 电路图",
+    "version": "0.1.2",
+    "publisher": "circuit-md",
+    "license": "MIT",
+    "engines": {
+        "vscode": "^1.85.0"
+    },
+    "categories": [
+        "Other",
+        "Visualization"
+    ],
+    "keywords": [
+        "spice",
+        "markdown",
+        "circuit",
+        "schematic",
+        "electronics"
+    ],
+    "activationEvents": [
+        "onLanguage:markdown"
+    ],
+    "main": "./extension.js",
+    "contributes": {
+        "markdown.markdownItPlugins": true,
+        "commands": [
+            {
+                "command": "circuitMd.openPreview",
+                "title": "打开 SPICE 预览",
+                "category": "Circuit MD"
+            }
+        ],
+        "keybindings": [
+            {
+                "command": "circuitMd.openPreview",
+                "key": "ctrl+alt+v",
+                "mac": "cmd+alt+v",
+                "when": "editorLangId == markdown"
+            }
+        ]
+    }
+}
