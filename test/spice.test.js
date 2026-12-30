@@ -150,7 +150,7 @@ test('verify.md 中的 SPICE 电路全部可以正常渲染', () => {
     assert.deepEqual(buildNetlist(blocks[9]).components.map(c => c.name), ['V1', 'RIN', 'RF', 'E1', 'RP', 'CP', 'E2', 'RL']);
 });
 
-test('单层二端网络按节点对排列并联支路，布局与网表行序无关', () => {
+test('单层二端网络按节点对分组，组内支路按网表顺序排列', () => {
     const source = `* 3.2 For the circuit in Fig. 3.51, obtain v1 and v2.
 
 * Resistors
@@ -192,11 +192,33 @@ I2  0   V2  DC 3
     assert.ok(layout.ground);
     const statements = source.split('\n').filter(line => /^[RI]/.test(line));
     const reversed = `* ${comments[0]}\n\n${statements.reverse().join('\n')}\n.end`;
-    assert.deepEqual(parseCircuit(reversed).layout, layout);
+    const reversedLayout = parseCircuit(reversed).layout;
+    const reversedComp = name => reversedLayout.components.find(c => c.name === name);
+    assert.deepEqual([...reversedLayout.components]
+        .filter(c => c.angle % 180 === 90)
+        .sort((a, b) => a.cx - b.cx)
+        .map(c => c.name), ['I2', 'R3', 'R2', 'R1']);
+    assert.ok(reversedComp('R4').cy < reversedComp('I1').cy);
+    assert.equal(reversedComp('I1').angle, 180);
     assert.match(renderCircuit(source), />R4 2 Ω<\/tspan>/);
     assert.match(renderCircuit(source), />I1 6 A<\/tspan>/);
     assert.match(renderCircuit(source), />3\.2 For the circuit in Fig\. 3\.51, obtain v1 and v2\.<\/text>/);
     assert.doesNotMatch(renderCircuit(source), />Resistors<\/text>/);
+});
+
+test('共用同一对节点的电流源与电阻从左到右保留网表顺序', () => {
+    const { layout } = parseCircuit(`I1   0   vo  DC 8
+R1   vo  0   10
+R2   vo  0   20
+R3   vo  0   30
+I2   vo  0   DC 20
+R4   vo  0   60
+.end`);
+    const branches = [...layout.components].sort((a, b) => a.cx - b.cx);
+    assert.deepEqual(branches.map(c => c.name), ['I1', 'R1', 'R2', 'R3', 'I2', 'R4']);
+    assert.equal(branches[0].angle, 270);
+    assert.equal(branches[4].angle, 90);
+    assert.equal(new Set(branches.map(c => c.cy)).size, 1);
 });
 
 test('相离并联支路共用轨道，隐藏节点名时仍标记直连分叉', () => {

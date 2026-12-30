@@ -5945,16 +5945,12 @@ function requireComponent(line, component, description) {
 }
 function layoutLayeredNetwork(parsed, bottom) {
   const { components, nodeOrder } = parsed;
-  const collator = new Intl.Collator("en", { numeric: true });
-  const compareNames = (a, b) => collator.compare(a, b) || (a < b ? -1 : Number(a > b));
-  const nodes = nodeOrder.filter((node) => node !== bottom).sort(compareNames);
+  const nodes = nodeOrder.filter((node) => node !== bottom);
   const nodeIndex = new Map(nodes.map((node, index) => [node, index]));
   const groundBranches = nodes.map(() => []);
   const pairs = /* @__PURE__ */ new Map();
   const labelWidth = (comp) => textWidth(`${comp.name} ${comp.value}`);
-  const isSource = (comp) => comp.kind === "V" || comp.kind === "I";
-  const ordered = [...components].sort((a, b) => Number(isSource(a)) - Number(isSource(b)) || compareNames(a.name, b.name));
-  for (const comp of ordered) {
+  for (const comp of components) {
     if (comp.n1 === comp.n2) fail(comp.line, `\u6682\u4E0D\u652F\u6301 ${comp.name} \u7684\u4E24\u4E2A\u5F15\u811A\u63A5\u5230\u540C\u4E00\u8282\u70B9`);
     if (comp.n1 === bottom || comp.n2 === bottom) {
       const node = comp.n1 === bottom ? comp.n2 : comp.n1;
@@ -5966,7 +5962,7 @@ function layoutLayeredNetwork(parsed, bottom) {
     if (!pairs.has(key)) pairs.set(key, { left, right, branches: [] });
     pairs.get(key).branches.push(comp);
   }
-  const groups = [...pairs.values()].sort((a, b) => a.left - b.left || a.right - b.right);
+  const groups = [...pairs.values()];
   const gapWidths = nodes.map(() => 0);
   for (const { left, branches } of groups) {
     for (const comp of branches) {
