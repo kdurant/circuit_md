@@ -1,0 +1,413 @@
+function fail(line, message) {
+    throw new SyntaxError(`第 ${line} 行：${message}`);
+}
+
+const supported = new Set(['R', 'C', 'L', 'V', 'I', 'D']);
+const units = { R: 'Ω', C: 'F', L: 'H', V: 'V', I: 'A' };
+const prefixes = { t: 'T', g: 'G', meg: 'M', k: 'k', m: 'm', u: 'µ', n: 'n', p: 'p', f: 'f' };
+const ignoredDirectives = /^\.(?:title|end|op|dc|ac|tran|noise|tf|pz|sens|four|meas|measure|model|param|options|option|temp|print|plot|probe|save|nodeset|ic|width|global|func|step|control)\b/i;
+
+export function isSpiceSource(source) {
+    const lines = source.split(/\r?\n/).map(line => line.trim())
+        .filter(line => line && !line.startsWith('*') && !line.startsWith('#'));
+    if (!lines.length) return false;
+    if (lines.some(line => /^\.[A-Za-z]/.test(line))) return true;
+    if (lines.some(line => /^[A-Za-z_]\w*\s*\[/.test(line) || /^(?:layout|net)\s/i.test(line))) return false;
+    return lines.some(line => {
+        if (/[\[\]]/.test(line) || /(--|\||~)/.test(line)) return false;
+        const tokens = line.split(/\s+/);
+        return tokens.length >= 3 && /^[A-Za-z][A-Za-z0-9_]*$/.test(tokens[0]);
+    });
+}
+
+function normalizeNode(token) {
+    return /^(?:0|gnd)$/i.test(token) ? 'GND' : token;
+}
+
+function formatValue(raw, kind) {
+    const unit = units[kind];
+    if (!unit) return raw;
+    const match = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(meg|[tgkmunpf])?(.*)$/i.exec(raw);
+    if (!match) return raw;
+    const [, number, prefix, rest] = match;
+    // 前缀后若还有单位，统一换成本库的显示单位；纯尾部单位按该元件类型补全。
+    const scale = prefix ? prefixes[prefix.toLowerCase()] : '';
+    if (rest && !/^[a-zA-ZµΩ]*$/.test(rest)) return raw;
+    return `${number} ${scale}${unit}`.replace(/\s+/g, ' ').trim();
+}
+
+function preprocess(source) {
+    const result = [];
+    for (const [index, raw] of source.split(/\r?\n/).entries()) {
+        const line = index + 1;
+        const text = raw.replace(/;.*$/, '').trim();
+        if (!text || text.startsWith('*') || text.startsWith('#')) continue;
+        if (text.startsWith('+')) {
+            if (!result.length) fail(line, 'SPICE 续行前没有内容');
+            result.at(-1).text += ` ${text.slice(1).trim()}`;
+            continue;
+        }
+        result.push({ text, line });
+    }
+    return result;
+}
+
+function parseNetlist(source) {
+    const statements = preprocess(source);
+    const components = [];
+    const nodeOrder = [];
+    const nodeSet = new Set();
+    const names = new Set();
+    let title = '';
+
+    const addNode = node => {
+        if (!nodeSet.has(node)) {
+            nodeSet.add(node);
+            nodeOrder.push(node);
+        }
+    };
+
+    for (const { text, line } of statements) {
+        if (text.startsWith('.')) {
+            const command = text.split(/\s+/)[0].toLowerCase();
+            if (command === '.end') break;
+            if (command === '.title') {
+                title = text.slice(6).trim();
+                continue;
+            }
+            if (/^\.(?:subckt|ends|include|lib|control|endc)$/i.test(command)) {
+                fail(line, `暂不支持 SPICE 指令 ${text.split(/\s+/)[0]}`);
+            }
+            if (!ignoredDirectives.test(command)) fail(line, `无法识别的 SPICE 指令 ${text.split(/\s+/)[0]}`);
+            continue;
+        }
+        const tokens = text.split(/\s+/);
+        const name = tokens[0];
+        const type = name[0].toUpperCase();
+        if (!supported.has(type)) fail(line, `暂不支持的 SPICE 元件 ${name}`);
+        if (tokens.length < 4) fail(line, `${name} 的 SPICE 语句不完整，应为 ${type} 位号 节点1 节点2 参数`);
+        if (names.has(name.toLowerCase())) fail(line, `SPICE 位号 ${name} 重复`);
+        names.add(name.toLowerCase());
+        const n1 = normalizeNode(tokens[1]);
+        const n2 = normalizeNode(tokens[2]);
+        let value;
+        if (type === 'D') {
+            value = tokens[3];
+        } else if (type === 'V' || type === 'I') {
+            const rest = tokens.slice(3);
+            let raw = rest[0];
+            if (/^dc$/i.test(raw) && rest[1] !== undefined) raw = rest[1];
+            else if (/^ac$/i.test(raw) && rest[1] !== undefined) raw = rest[1];
+            value = formatValue(raw, type);
+        } else {
+            value = formatValue(tokens[3], type);
+        }
+        addNode(n1);
+        addNode(n2);
+        components.push({ name, kind: type, type, n1, n2, value, line, order: components.length });
+    }
+
+    if (!components.length) fail(statements.at(-1)?.line ?? 1, 'SPICE 网表中没有可绘制的元件');
+    return { title, components, nodeOrder, nodeSet };
+}
+
+function buildNetlist({ components, nodeOrder }) {
+    const pinsByNode = new Map(nodeOrder.map(node => [node, []]));
+    for (const component of components) {
+        pinsByNode.get(component.n1).push(`${component.name}.1`);
+        pinsByNode.get(component.n2).push(`${component.name}.2`);
+    }
+    return {
+        components: components.map(({ name, kind, value, n1, n2 }) => ({
+            name, kind, value,
+            pins: [{ name: '1', net: n1 }, { name: '2', net: n2 }]
+        })),
+        nets: nodeOrder.map(node => ({ name: node, aliases: [], pins: pinsByNode.get(node).sort() }))
+    };
+}
+
+function chooseTerminals(parsed) {
+    const { components, nodeOrder, nodeSet } = parsed;
+    if (!nodeSet.has('GND')) {
+        fail(components[0].line, 'SPICE 网表缺少接地节点 0 或 GND');
+    }
+    const incident = new Map(nodeOrder.map(node => [node, 0]));
+    for (const component of components) {
+        incident.set(component.n1, incident.get(component.n1) + 1);
+        incident.set(component.n2, incident.get(component.n2) + 1);
+    }
+    const sourceVotes = new Map();
+    for (const component of components) {
+        if (component.kind !== 'V' || !/^V$/i.test(component.kind)) continue;
+        const positive = component.n1;
+        if (positive !== 'GND') sourceVotes.set(positive, (sourceVotes.get(positive) ?? 0) + 1);
+    }
+    let top;
+    if (sourceVotes.size) {
+        top = [...sourceVotes.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    } else {
+        top = nodeOrder.filter(node => node !== 'GND')
+            .sort((a, b) => incident.get(b) - incident.get(a))[0];
+    }
+    if (!top || top === 'GND') fail(components[0].line, '无法确定 SPICE 电路的顶部节点');
+    // 检查主电路是否全部连通。
+    const adjacency = new Map(nodeOrder.map(node => [node, []]));
+    for (const component of components) {
+        adjacency.get(component.n1).push(component.n2);
+        adjacency.get(component.n2).push(component.n1);
+    }
+    const seen = new Set([top]);
+    for (const node of seen) for (const next of adjacency.get(node)) seen.add(next);
+    if (seen.size !== nodeSet.size) {
+        const missing = nodeOrder.find(node => !seen.has(node));
+        fail(components.find(component => component.n1 === missing || component.n2 === missing)?.line ?? 1,
+            'SPICE 网表包含未连接到主电路的独立子图');
+    }
+    return { top, bottom: 'GND' };
+}
+
+function buildTree(parsed, edgeIds, top, bottom) {
+    const { components } = parsed;
+    const edges = edgeIds.map(id => components[id]);
+    const isDirect = edge => (edge.n1 === top && edge.n2 === bottom) || (edge.n2 === top && edge.n1 === bottom);
+    if (edges.length === 1 && isDirect(edges[0])) {
+        return { type: 'leaf', edge: edges[0], top, bottom };
+    }
+
+    const direct = edges.filter(isDirect);
+    const internalNodes = new Set();
+    for (const edge of edges) {
+        if (edge.n1 !== top && edge.n1 !== bottom) internalNodes.add(edge.n1);
+        if (edge.n2 !== top && edge.n2 !== bottom) internalNodes.add(edge.n2);
+    }
+    const internalAdj = new Map([...internalNodes].map(node => [node, []]));
+    for (const edge of edges) {
+        if (internalNodes.has(edge.n1) && internalNodes.has(edge.n2)) {
+            internalAdj.get(edge.n1).push(edge.n2);
+            internalAdj.get(edge.n2).push(edge.n1);
+        }
+    }
+    const visited = new Set();
+    const branches = [];
+    for (const edge of direct) branches.push([edge.order]);
+    for (const start of internalNodes) {
+        if (visited.has(start)) continue;
+        const componentNodes = new Set([start]);
+        for (const node of componentNodes) {
+            for (const next of internalAdj.get(node)) componentNodes.add(next);
+        }
+        for (const node of componentNodes) visited.add(node);
+        const branch = edges.filter(edge => componentNodes.has(edge.n1) || componentNodes.has(edge.n2)).map(edge => edge.order);
+        branches.push(branch);
+    }
+    if (branches.length > 1) {
+        branches.sort((a, b) => Math.min(...a) - Math.min(...b));
+        return {
+            type: 'parallel', top, bottom,
+            children: branches.map(branch => buildTree(parsed, branch, top, bottom))
+        };
+    }
+
+    const adjacency = new Map();
+    for (const edge of edges) {
+        for (const [a, b] of [[edge.n1, edge.n2], [edge.n2, edge.n1]]) {
+            if (!adjacency.has(a)) adjacency.set(a, []);
+            adjacency.get(a).push({ to: b, edge });
+        }
+    }
+    function reachable(start, banned) {
+        if (start === banned) return new Set();
+        const seen = new Set([start]);
+        for (const node of seen) {
+            for (const next of adjacency.get(node) ?? []) {
+                if (next.to === banned || next.edge.n1 === banned || next.edge.n2 === banned) continue;
+                seen.add(next.to);
+            }
+        }
+        return seen;
+    }
+    const candidates = [...internalNodes].sort((a, b) => {
+        const orderA = Math.min(...edges.filter(e => e.n1 === a || e.n2 === a).map(e => e.order));
+        const orderB = Math.min(...edges.filter(e => e.n1 === b || e.n2 === b).map(e => e.order));
+        return orderA - orderB;
+    });
+    for (const node of candidates) {
+        const fromTop = reachable(top, node);
+        if (fromTop.has(bottom)) continue;
+        const fromBottom = reachable(bottom, node);
+        const topEdges = [], bottomEdges = [];
+        let valid = true;
+        for (const edge of edges) {
+            if (edge.n1 === node || edge.n2 === node) {
+                const other = edge.n1 === node ? edge.n2 : edge.n1;
+                if (fromTop.has(other)) topEdges.push(edge.order);
+                else if (fromBottom.has(other)) bottomEdges.push(edge.order);
+                else valid = false;
+            } else if (fromTop.has(edge.n1) && fromTop.has(edge.n2)) {
+                topEdges.push(edge.order);
+            } else if (fromBottom.has(edge.n1) && fromBottom.has(edge.n2)) {
+                bottomEdges.push(edge.order);
+            } else {
+                valid = false;
+            }
+        }
+        if (!valid || !topEdges.length || !bottomEdges.length) continue;
+        return {
+            type: 'series', top, bottom, node,
+            topChild: buildTree(parsed, topEdges, top, node),
+            bottomChild: buildTree(parsed, bottomEdges, node, bottom)
+        };
+    }
+    fail(edges[0].line, 'SPICE 自动布局暂不支持非串并联网络');
+}
+
+function textWidth(text) {
+    return Array.from(String(text)).reduce((sum, char) => sum + (char.charCodeAt(0) < 128 ? 10 : 15), 0);
+}
+
+function shiftBlock(block, dx, dy) {
+    if (!dx && !dy) return block;
+    return {
+        ...block,
+        components: block.components.map(point => ({ ...point, cx: point.cx + dx, cy: point.cy + dy })),
+        wires: block.wires.map(([x1, y1, x2, y2]) => [x1 + dx, y1 + dy, x2 + dx, y2 + dy]),
+        dots: block.dots.map(([x, y]) => [x + dx, y + dy]),
+        internal: block.internal.map(node => ({ ...node, x: node.x + dx, y: node.y + dy })),
+        topSpan: [block.topSpan[0] + dx, block.topSpan[1] + dx],
+        bottomSpan: [block.bottomSpan[0] + dx, block.bottomSpan[1] + dx],
+        anchorX: block.anchorX + dx
+    };
+}
+
+function layoutTree(tree) {
+    if (tree.type === 'leaf') {
+        const edge = tree.edge;
+        const labelWidth = textWidth(edge.value);
+        const width = Math.max(136, 2 * (30 + labelWidth + 8));
+        const anchor = width / 2;
+        const pin1Top = edge.n1 === tree.top;
+        return {
+            type: 'leaf',
+            width, height: 96, anchorX: anchor,
+            topSpan: [anchor, anchor], bottomSpan: [anchor, anchor],
+            components: [{ name: edge.name, kind: edge.kind, value: edge.value, angle: pin1Top ? 90 : 270, cx: anchor, cy: 48 }],
+            wires: [[anchor, 0, anchor, 22], [anchor, 74, anchor, 96]],
+            dots: [], internal: []
+        };
+    }
+    if (tree.type === 'series') {
+        const upper = layoutTree(tree.topChild);
+        const lower = layoutTree(tree.bottomChild);
+        const width = Math.max(upper.width, lower.width);
+        const height = upper.height + lower.height;
+        const top = shiftBlock(upper, (width - upper.width) / 2, 0);
+        const bottom = shiftBlock(lower, (width - lower.width) / 2, upper.height);
+        const dots = [...top.dots, ...bottom.dots];
+        if (tree.topChild.type === 'parallel' || tree.bottomChild.type === 'parallel') {
+            dots.push([width / 2, upper.height]);
+        }
+        return {
+            type: 'series',
+            width, height, anchorX: width / 2,
+            topSpan: top.topSpan, bottomSpan: bottom.bottomSpan,
+            components: [...top.components, ...bottom.components],
+            wires: [...top.wires, ...bottom.wires],
+            dots,
+            internal: [...top.internal, ...bottom.internal, { name: tree.node, x: width / 2, y: upper.height }]
+        };
+    }
+
+    const gap = 44;
+    const children = tree.children.map(layoutTree);
+    const height = Math.max(...children.map(child => child.height));
+    const placed = [];
+    let cursor = 0;
+    for (const child of children) {
+        const dx = cursor;
+        const dy = (height - child.height) / 2;
+        const block = shiftBlock(child, dx, dy);
+        placed.push({ child: block, dx, dy, anchorX: dx + child.width / 2 });
+        cursor += child.width + gap;
+    }
+    const width = cursor - gap;
+    const anchorX = width / 2;
+    const anchors = placed.map(item => item.anchorX);
+    let left = Math.min(anchorX, ...anchors);
+    const right = Math.max(anchorX, ...anchors);
+    left = Math.min(left, ...anchors);
+    const wires = [];
+    const dots = [];
+    const components = [];
+    const internal = [];
+    for (const { child, dx, dy, anchorX: ax } of placed) {
+        components.push(...child.components);
+        wires.push(...child.wires);
+        dots.push(...child.dots);
+        internal.push(...child.internal);
+        if (dy > 0) wires.push([ax, 0, ax, dy]);
+        if (dy + child.height < height) wires.push([ax, dy + child.height, ax, height]);
+    }
+    wires.push([left, 0, right, 0], [left, height, right, height]);
+    for (const ax of anchors.slice(1, -1)) {
+        dots.push([ax, 0], [ax, height]);
+    }
+    return {
+        type: 'parallel',
+        width, height, anchorX,
+        topSpan: [left, right], bottomSpan: [left, right],
+        components, wires, dots, internal
+    };
+}
+
+function visibleNode(name) {
+    if (!name || name === 'GND') return false;
+    if (/^\/?Net-[-_(]/.test(name) || /^\/?Net-_/.test(name)) return false;
+    if (name.startsWith('_')) return false;
+    return true;
+}
+
+export function parseSpice(source, options = {}) {
+    const parsed = parseNetlist(source);
+    const { top, bottom } = chooseTerminals(parsed);
+    const tree = buildTree(parsed, parsed.components.map(component => component.order), top, bottom);
+    const block = layoutTree(tree);
+    const leftPad = 28, rightPad = 28, topPad = 34;
+    const ground = bottom === 'GND';
+    const bottomPad = ground ? 42 : 24;
+    const width = block.width + leftPad + rightPad;
+    const height = block.height + topPad + bottomPad;
+    const layout = {
+        width, height,
+        components: block.components.map(point => ({ ...point, cx: point.cx + leftPad, cy: point.cy + topPad })),
+        wires: block.wires.map(([x1, y1, x2, y2]) => [x1 + leftPad, y1 + topPad, x2 + leftPad, y2 + topPad]),
+        dots: block.dots.map(([x, y]) => [x + leftPad, y + topPad]),
+        labels: []
+    };
+    const dedupeDots = list => [...new Map(list.map(([x, y]) => [`${x.toFixed(2)},${y.toFixed(2)}`, [x, y]])).values()];
+    if (visibleNode(top)) {
+        layout.labels.push({ text: top, x: block.topSpan[0] + leftPad, y: topPad - 12, anchor: 'start' });
+    }
+    for (const node of block.internal) {
+        if (visibleNode(node.name)) {
+            layout.labels.push({ text: node.name, x: node.x + leftPad + 10, y: node.y + topPad - 8, anchor: 'start' });
+            layout.dots.push([node.x + leftPad, node.y + topPad]);
+        }
+    }
+    if (ground) {
+        const gx = block.anchorX + leftPad, gy = block.height + topPad;
+        layout.ground = { x: gx, y: gy };
+        if (block.bottomSpan[0] < block.anchorX || block.bottomSpan[1] > block.anchorX) layout.dots.push([gx, gy]);
+    }
+    layout.dots = dedupeDots(layout.dots);
+    const diagram = {
+        mode: 'spice',
+        title: parsed.title,
+        layout,
+        points: [], wires: [],
+        size: { width, height },
+        netlist: buildNetlist(parsed),
+        warnings: []
+    };
+    for (const warning of diagram.warnings) options.onWarning?.(warning);
+    return diagram;
+}

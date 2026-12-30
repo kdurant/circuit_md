@@ -1,15 +1,19 @@
 import { escapeXml, renderCircuit } from './renderer.js';
+import { parseSpice } from './spice.js';
 
 export { renderCircuit };
-export { parseCircuit } from './diagram.js';
-export { parseSource } from './parser.js';
-export { buildNetlist } from './netlist.js';
+export { isSpiceSource, parseSpice as parseCircuit } from './spice.js';
+
+export function buildNetlist(source, options) {
+    return parseSpice(source, options).netlist;
+}
 
 export default function installCircuit(md) {
     const renderFence = md.renderer.rules.fence;
     md.renderer.rules.fence = (tokens, index, options, env, self) => {
         const token = tokens[index];
-        if (token.info.trim() !== 'circuit') return renderFence(tokens, index, options, env, self);
+        const info = token.info.trim();
+        if (info !== 'circuit' && info !== 'spice') return renderFence(tokens, index, options, env, self);
         try {
             const warnings = [];
             const svg = renderCircuit(token.content, {

@@ -1,7 +1,7 @@
 {
     "name": "circuit-md",
-    "version": "0.3.4",
-    "description": "将纯文本电路图渲染为 SVG，支持 Markdown 代码块",
+    "version": "0.4.1",
+    "description": "将 SPICE 网表渲染为 SVG 原理图，支持 Markdown 代码块",
     "type": "module",
     "exports": "./src/index.js",
     "files": [

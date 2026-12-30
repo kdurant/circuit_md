@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Circuit MD · 电路图编辑器</title>
+<title>Circuit MD · SPICE 电路图</title>
 <style>
     * { box-sizing: border-box }
     body { margin: 0; background: #f5f7fa; color: #152b43; font: 15px/1.6 system-ui,sans-serif }
@@ -15,7 +15,6 @@
     button { background: #155dd4; color: white; border-color: transparent }
     button:hover { background: #1148aa }
     button:disabled { opacity: .5 }
-    #layout { font-size: 13px; padding: 3px 9px; margin-left: auto }
     nav { max-width: 100% }
     select { max-width: 86vw }
     #catalog { display: grid; grid-template-columns: repeat(auto-fit, minmax(142px, 1fr)); gap: 8px }
@@ -31,12 +30,10 @@
     small { margin-left: auto; font: 12px monospace; opacity: .75 }
     textarea { flex: 1; width: 100%; resize: none; background: transparent; border: 0; padding: 24px; color: #b3e9de; font: 16px/1.9 monospace; outline-offset: -3px }
     #preview { flex: 1; padding: 24px; background: radial-gradient(#dbe4ef .9px, transparent 1px) 0 0 / 18px 18px; min-height: 460px; overflow-wrap: anywhere }
-    #preview h2 { font-size: 20px; margin: 0 0 12px }
     .circuit { display: grid; place-items: center; color: #123d71 }
     pre { white-space: pre-wrap }
     details { margin-top: 16px; background: white; border: 1px solid #dbe3ec; padding: 12px 18px; border-radius: 10px }
     summary { cursor: pointer; font-weight: 600 }
-    #netlist { max-height: 360px; overflow: auto; font-size: 14px }
     .circuit-error { color: #b62e28; background: #fff1ef; padding: 12px }
     .circuit-warning { color: #804800; background: #fff6dc; padding: 10px 14px; border-left: 3px solid #da900d; font: inherit }
     footer { margin-top: 24px; display: flex; flex-wrap: wrap; gap: 16px 26px; color: #50637c }
@@ -49,7 +46,6 @@
         <nav>
             <select id="examples" aria-label="示例电路"></select>
             <button id="download">下载 SVG</button>
-            <button id="exportNetlist">导出网络表</button>
         </nav>
     </header>
     <article>
@@ -59,85 +55,41 @@
         </section>
         <section>
             <div class="bar">实时预览
-                <select id="layout" aria-label="布局方式">
-                    <option value="">默认布局</option>
-                    <option value="auto">自动布局与布线</option>
-                    <option value="manual">手动布局</option>
-                </select>
             </div>
             <div id="preview"></div>
         </section>
     </article>
-    <details>
-        <summary>网络表 · JSON <span id="counts"></span></summary>
-        <pre id="netlist"></pre>
-    </details>
     <footer>
-        <span><code>--</code> 向右连接</span>
-        <span><code>|</code> 向下连接</span>
-        <span><code>R1[R, 10kΩ]</code> 先声明</span>
-        <span><code>IN -- R1 -- OUT</code> 再连接</span>
-        <span><code>Q1.B</code> 指定引脚</span>
-        <span><code>OUT</code> 同名节点相连</span>
-        <span><code>GND</code> 接地</span>
+        <span><code>spice</code> / <code>circuit</code> 代码块</span>
+        <span><code>V1 in 0 DC 5</code> 电压源</span>
+        <span><code>R1 in out 1k</code> 电阻</span>
+        <span><code>C1 out 0 100n</code> 电容</span>
+        <span><code>0</code> / <code>GND</code> 接地</span>
+        <span><code>*</code> 注释</span>
     </footer>
-    <h2>元件图鉴 <span>点击元件，载入对应接线示例</span></h2>
+    <h2>元件图鉴 <span>点击元件，载入对应 SPICE 示例</span></h2>
     <div id="catalog"></div>
 </main>
 <script src="./node_modules/markdown-it/dist/markdown-it.min.js"></script>
 <script type="module">
-    import installCircuit, { buildNetlist } from './src/index.js';
+    import installCircuit from './src/index.js';
 
     const md = window.markdownit().use(installCircuit);
     const editor = document.querySelector('#editor');
     const preview = document.querySelector('#preview');
     const download = document.querySelector('#download');
-    const exportNetlist = document.querySelector('#exportNetlist');
-    const netlist = document.querySelector('#netlist');
-    const counts = document.querySelector('#counts');
     const examples = document.querySelector('#examples');
-    const layout = document.querySelector('#layout');
-    function makeSourceExample(label, kind, gain) {
-        return `${label}[${kind}, ${gain}]\n\nIN -- ${label}.CP\nREF -- ${label}.CN\nREF | GND\nOUT | ${label}.P\n${label}.N | GND`;
-    }
     const sources = {
-        '无接地闭环 · 电源与 RC 回路': 'layout manual\n\nV1[V, 5V]\nR1[R, 1kΩ]\nC1[C, 100nF]\n\nV1 -- R1 | C1 -- V1',
-        '自动推断引脚 · 电源与 RC 回路': 'layout manual\n\nV1[V, 5V]\nR1[R, 1kΩ]\nC1[C, 100nF]\n\nV1 -- R1 | C1 | GND\nV1 | GND',
-        '等距布局 · 不等长并联支路': 'layout auto\nR1[R, 1kΩ]\nR2[R, 2kΩ]\nR3[R, 3kΩ]\nR4[R, 4.7kΩ]\nLED1[LED, 红色]\nC1[C, 100nF]\n\nnet VCC = R1.1, R4.1, C1.1\nR1.2 | R2 | R3 | GND\nR4.2 | LED1 | GND\nC1.2 | GND',
-        '对称布局 · 电阻电桥': 'layout auto\nR1[R, 1kΩ]\nR2[R, 1kΩ]\nR3[R, 1kΩ]\nR4[R, 1kΩ]\nRL[R, 10kΩ]\n\nnet VCC = R1.1, R3.1\nnet A = R1.2, R2.1, RL.1\nnet B = R3.2, R4.1, RL.2\nnet GND = R2.2, R4.2',
-        '隐式转弯 · RC 电路': 'layout manual\n\nR1[R, 1kΩ]\nC1[C, 100nF]\n\nVIN -- R1 | C1 | GND',
-        '自动布线 · 双级 RC 滤波器': 'layout auto\nR1[R, 1kΩ]\nR2[R, 2kΩ]\nC1[C, 100nF]\nC2[C, 47nF]\n\nnet VIN = R1.1\nnet MID = R1.2, C1.1, R2.1\nnet OUT = R2.2, C2.1\nnet GND = C1.2, C2.2',
-        '自动布线 · 运放负反馈': 'layout auto\nU1[OPAMP, LM358]\nRf[R, 10kΩ]\nRg[R, 1kΩ]\n\nnet VIN = U1.IN+\nnet FB = U1.IN-, Rf.1, Rg.1\nnet OUT = U1.OUT, Rf.2\nnet GND = Rg.2',
-        '自动布线 · 并联支路': 'layout auto\nR1[R, 1kΩ]\nR2[R, 2kΩ]\nR3[R, 3kΩ]\n\nnet VCC = R1.1, R2.1, R3.1\nnet GND = R1.2, R2.2, R3.2',
-        '引脚连接 · RC 滤波器': 'R1[R, 1kΩ]\nC1[C, 100nF]\n\nVIN -- R1.1\nR1.2 -- OUT\nOUT | C1.1\nC1.2 | GND',
-        '命名网络 · 电阻分压器': 'R1[R, 10kΩ]\nR2[R, 10kΩ]\n\nnet VCC = R1.1\nnet OUT = R1.2, R2.1\nnet GND = R2.2',
-        '运放同相放大器': 'U1[OPAMP, LM358]\nR1[R, 10kΩ]\nR2[R, 1kΩ]\n\nVIN -- U1.IN+\nFB -- U1.IN-\nU1.OUT -- OUT\nFB | A -- R1 -- B\nOUT | C | B\nA | R2 | GND',
-        '电压控制电压源': makeSourceExample('E1', 'VCVS', '10 V/V'),
-        '电压控制电流源': makeSourceExample('G1', 'VCCS', '2 mS'),
-        '电流控制电压源': makeSourceExample('H1', 'CCVS', '1 kΩ'),
-        '电流控制电流源': makeSourceExample('F1', 'CCCS', '5 A/A'),
-        '半波整流与 π 型滤波': 'VAC1[VAC, 6V AC]\nF1[F, 0.5A]\nSD1[SD, 1N5819]\nCP1[CP, 470µF]\nL1[L, 1mH]\nC1[C, 100nF]\n\nAC -- F1 -- SD1 -- RAW -- L1 -- OUT\nAC | VAC1 | GND\nRAW | CP1 | GND\nOUT | C1 | GND',
-        'RC 低通滤波器': 'R1[R, 1kΩ]\nC1[C, 100nF]\n\nVIN -- R1 -- OUT\nOUT | C1 | GND',
-        '电阻分压器': 'R1[R, 10kΩ]\nR2[R, 10kΩ]\n\nVCC | R1 | MID | R2 | GND\nMID -- OUT',
-        '双级 RC 滤波器': 'R1[R, 1kΩ]\nR2[R, 2kΩ]\nC1[C, 100nF]\nC2[C, 47nF]\n\nVIN -- R1 -- A -- R2 -- OUT\nA | C1 | GND\nOUT | C2 | GND',
-        '二极管回路': 'R1[R, 330Ω]\nV1[V, 5V]\nD1[D, 1N4148]\n\nP -- R1 -- A\nP | V1 | N\nA | D1 | K\nN -- B -- K\nB | GND',
-        'NPN 驱动 LED': 'Q1[NPN, 2N3904]\nLED1[LED, 红色]\nR1[R, 330Ω]\nR2[R, 4.7kΩ]\n\nVCC | R1 | LED1 | Q1.C\nIN -- R2 -- Q1.B\nQ1.E | GND',
-        'PMOS 高边开关': 'M1[PMOS, AO3401]\nR1[R, 1kΩ]\n\nVCC | M1.S\nCTRL -- M1.G\nM1.D | OUT | R1 | GND',
-        '电位器调压': 'RV1[RV, 10kΩ]\n\nVCC | RV1.A\nOUT -- RV1.W\nRV1.B | GND',
-        '电池供电指示灯': 'BAT1[BAT, 4.5V]\nSW1[SW, SPST]\nR1[R, 330Ω]\nLED1[LED, 绿色]\n\nP -- SW1 -- A\nP | BAT1 | B | N\nA | R1 | LED1 | K\nN -- RET -- K\nRET | GND',
-        '稳压二极管限幅': 'ZD1[ZD, 5.1V]\nR1[R, 680Ω]\n\nVIN | R1 | OUT\nREF -- ZD1 -- OUT\nREF | GND',
-        '光电二极管检测': 'PD1[PD, BPW34]\nR1[R, 100kΩ]\n\nVCC | R1 | OUT\nGND_REF -- PD1 -- OUT\nGND_REF | GND',
-        '恒流源驱动 LED': 'I1[I, 10mA]\nLED1[LED, 蓝色]\n\nVCC | I1 | LED1 | GND',
-        '晶体与负载电容': 'XTAL1[XTAL, 8MHz]\nC1[C, 18pF]\nC2[C, 18pF]\n\nOSC_IN -- XTAL1 -- OSC_OUT\nOSC_IN | C1 | GND\nOSC_OUT | C2 | GND',
-        'PNP 高边驱动': 'Q1[PNP, 2N3906]\nR1[R, 4.7kΩ]\nR2[R, 330Ω]\nLED1[LED, 绿色]\n\nVCC | Q1.E\nIN -- R1 -- Q1.B\nQ1.C | R2 | LED1 | GND',
-        'NMOS 低边开关': 'M1[NMOS, 2N7000]\nR1[R, 100Ω]\nR2[R, 1kΩ]\n\nVCC | R2 | OUT | M1.D\nIN -- R1 -- M1.G\nM1.S | GND'
+        '双电源并联回路': '.title KiCad schematic\n.op\n\nV1 /Vout Net-_R1-Pad1_ DC 30\nV2 /Vout Net-_R2-Pad1_ DC 20\nR3 /Vout GND 4k\nR2 Net-_R2-Pad1_ GND 5k\nR1 Net-_R1-Pad1_ GND 2k\n.end',
+        '电阻分压器': '* 10 V 分压\nV1 VIN 0 DC 10\nR1 VIN MID 1k\nR2 MID 0 1k\n.op\n.end',
+        'RC 低通滤波器': 'V1 in 0 DC 5\nR1 in out 1k\nC1 out 0 100n\n.ac dec 10 1 1meg\n.end',
+        '双级 RC 滤波器': 'V1 in 0 DC 5\nR1 in mid 1k\nC1 mid 0 100n\nR2 mid out 1k\nC2 out 0 100n\n.end',
+        'RLC 串联回路': 'V1 in 0 DC 5\nR1 in a 100\nL1 a b 1m\nC1 b 0 1u\n.tran 1u 5m\n.end',
+        '二极管整流': 'V1 in 0 5\nR1 in out 1k\nD1 out 0 1N4148\n.end',
+        '并联电阻': 'I1 in 0 DC 1m\nR1 in 0 1k\nR2 in 0 2k\nR3 in 0 4k\n.end'
     };
     const names = {
-        OPAMP: '运算放大器', VCVS: '压控电压源', VCCS: '压控电流源', CCVS: '流控电压源', CCCS: '流控电流源',
-        R: '电阻', C: '电容', CP: '极性电容', L: '电感', RV: '电位器', XTAL: '晶体',
-        D: '二极管', ZD: '稳压二极管', SD: '肖特基管', LED: '发光二极管', PD: '光电二极管',
-        NPN: 'NPN 三极管', PNP: 'PNP 三极管', NMOS: 'N 沟道管', PMOS: 'P 沟道管',
-        V: '直流电压源', VAC: '交流电压源', I: '恒流源', BAT: '电池', F: '保险丝', SW: '开关'
+        R: '电阻', C: '电容', L: '电感', D: '二极管', V: '电压源', I: '电流源'
     };
     const catalog = document.querySelector('#catalog');
     const cards = new Map();
@@ -147,12 +99,12 @@
         const template = document.createElement('template');
         const entries = new Map();
         for (const [title, source] of Object.entries(sources)) {
-            template.innerHTML = md.render('```circuit\n' + source + '\n```');
+            template.innerHTML = md.render('```spice\n' + source + '\n```');
             const kinds = new Set();
             for (const symbol of template.content.querySelectorAll('[data-kind]')) {
                 const kind = symbol.dataset.kind;
                 kinds.add(kind);
-                if (!entries.has(kind)) entries.set(kind, { title, symbol });
+                if (!entries.has(kind)) entries.set(kind, { title, symbol: symbol.parentElement ?? symbol });
             }
             examples.add(new Option(`${title} · ${[...kinds].join(' / ')}`, title));
         }
@@ -160,8 +112,8 @@
             const { title, symbol } = entries.get(kind);
             const card = document.createElement('button');
             card.title = title;
-            const viewBox = ['OPAMP', 'VCVS', 'VCCS', 'CCVS', 'CCCS'].includes(kind) ? '-52 -42 84 84' : '-30 -30 60 60';
-            card.innerHTML = `<svg width="44" height="44" viewBox="${viewBox}" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round">${symbol.innerHTML}</svg><span>${name}<small>${kind}</small></span>`;
+            const viewBox = '-30 -30 60 60';
+            card.innerHTML = `<svg width="44" height="44" viewBox="${viewBox}" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round">${symbol.outerHTML}</svg><span>${name}<small>${kind}</small></span>`;
             card.onclick = () => {
                 examples.value = title;
                 loadExample();
@@ -176,29 +128,13 @@
         const env = {};
         const tokens = md.parse(editor.value, env);
         preview.innerHTML = md.renderer.render(tokens, md.options, env);
-        const blocks = tokens.filter(token => token.type === 'fence' && token.info.trim() === 'circuit');
-        layout.disabled = blocks.length !== 1 || blocks[0].level !== 0;
-        layout.value = blocks[0]?.content.match(/^layout\s+(auto|manual)\s*$/m)?.[1] ?? '';
-        counts.textContent = '';
-        exportNetlist.disabled = true;
-        netlist.textContent = '请保留一个 circuit 代码块以导出网络表。';
-        if (blocks.length === 1) {
-            try {
-                const data = buildNetlist(blocks[0].content);
-                counts.textContent = ` · ${data.components.length} 个元件 / ${data.nets.length} 个网络`;
-                netlist.textContent = JSON.stringify(data, null, 4);
-                exportNetlist.disabled = false;
-            } catch (error) {
-                netlist.textContent = error.message;
-            }
-        }
         download.disabled = preview.querySelectorAll('.circuit svg').length !== 1;
         const used = new Set([...preview.querySelectorAll('[data-kind]')].map(el => el.dataset.kind));
         for (const [kind, card] of cards) card.classList.toggle('active', used.has(kind));
     }
 
     function loadExample() {
-        editor.value = '## ' + examples.value + '\n\n```circuit\n' + sources[examples.value] + '\n```';
+        editor.value = '## ' + examples.value + '\n\n```spice\n' + sources[examples.value] + '\n```';
         editor.scrollTop = 0;
         updatePreview();
     }
@@ -211,18 +147,7 @@
         setTimeout(() => URL.revokeObjectURL(link.href), 1000);
     }
     download.onclick = () => downloadFile(preview.querySelector('.circuit svg').outerHTML, 'image/svg+xml', 'circuit.svg');
-    exportNetlist.onclick = () => downloadFile(netlist.textContent, 'application/json', 'circuit.netlist.json');
     examples.onchange = loadExample;
-    layout.onchange = () => {
-        const block = md.parse(editor.value, {}).find(token => token.type === 'fence' && token.info.trim() === 'circuit');
-        const lines = editor.value.split('\n');
-        const [start, end] = block.map;
-        const existing = lines.findIndex((line, i) => i > start && i < end && /^\s*layout\s+(auto|manual)\s*$/.test(line));
-        if (existing >= 0) lines.splice(existing, 1);
-        if (layout.value) lines.splice(start + 1, 0, `layout ${layout.value}`);
-        editor.value = lines.join('\n');
-        updatePreview();
-    };
     editor.oninput = updatePreview;
     buildCatalog();
     loadExample();

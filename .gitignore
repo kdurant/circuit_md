@@ -19,3 +19,5 @@ dist/
 coverage/
 .cache/
 *.tgz
+
+*.jpg
