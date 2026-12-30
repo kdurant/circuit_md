@@ -1,4 +1,6 @@
 // 图符根据本机 KiCad 10.0.8 的符号库几何提取，按 52 / 7.62 的比例缩放到当前引脚间距。
+export const symbolColor = '#840000';
+
 export const symbols = {
     R: '<path d="M-26 0H-17.333M26 0H17.333"/><rect x="-17.333" y="-6.933" width="34.667" height="13.867"/>',
     C: '<path d="M-26 0H-6.933M26 0H6.933"/><path d="M-5.2 -13.867V13.867M5.2 -13.867V13.867" stroke-width="4.2"/>',
@@ -6,6 +8,7 @@ export const symbols = {
     D: '<path d="M-26 0H-8.667M-8.667 -8.667V8.667L8.667 0ZM8.667 -8.667V8.667M8.667 0H26"/>',
     V: '<path d="M-34.667 0H-17.333M17.333 0H34.667"/><path d="M-1.733 8.667L-1.733 -8.667"/><path d="M1.733 5.2L1.733 8.667"/><path d="M1.733 -1.733L1.733 1.733"/><path d="M1.733 -8.667L1.733 -5.2"/><circle cx="0" cy="0" r="17.333"/><text x="-13" y="0" text-anchor="middle" dominant-baseline="central" fill="currentColor" stroke="none" font-size="11" font-weight="600">+</text>',
     I: '<path d="M-34.667 0H-17.333M17.333 0H34.667"/><path d="M-1.733 8.667L-1.733 -8.667"/><path d="M1.733 5.2L1.733 8.667"/><path d="M1.733 -1.733L1.733 1.733"/><path d="M1.733 -8.667L1.733 -5.2"/><path d="M-12.133 1.733L-8.667 0L-12.133 -1.733"/><path d="M-8.667 0L-15.6 0"/><circle cx="0" cy="0" r="17.333"/>',
+    F: `<path d="M-26 0H-17.333M17.333 0H26M-17.333 0L0 -17.333L17.333 0L0 17.333Z" fill="none" stroke="${symbolColor}" stroke-width="2.6"/><path d="M-11 -1.5H2V-6L11 0L2 6V1.5H-11Z" fill="${symbolColor}" stroke="none"/>`,
     NPN: '<path d="M-34.667 0H-17.333M17.333 -34.667V-17.333M17.333 17.333V34.667"/><path d="M-17.333 0L4.333 0"/><path d="M4.333 -13L4.333 13" stroke-width="4.2"/><path d="M4.333 -4.333L17.333 -17.333"/><path d="M4.333 4.333L17.333 17.333"/><circle cx="8.667" cy="0" r="19.24"/><path d="M8.667 12.133L12.133 8.667L15.6 15.6L8.667 12.133Z" fill="currentColor"/>',
     PNP: '<path d="M-34.667 0H-17.333M17.333 -34.667V-17.333M17.333 17.333V34.667"/><path d="M-17.333 0L4.333 0"/><path d="M4.333 -13L4.333 13" stroke-width="4.2"/><path d="M4.333 -4.333L17.333 -17.333"/><path d="M4.333 4.333L17.333 17.333"/><circle cx="8.667" cy="0" r="19.24"/><path d="M15.6 12.133L12.133 15.6L8.667 8.667L15.6 12.133Z" fill="currentColor"/>',
     NMOS: '<path d="M-34.667 0H-17.333M17.333 -34.667V-17.333M17.333 17.333V34.667"/><path d="M1.733 -13L1.733 13"/><path d="M1.733 0L-17.333 0"/><path d="M5.2 -15.6L5.2 -8.667"/><path d="M5.2 -3.467L5.2 3.467"/><path d="M5.2 8.667L5.2 15.6"/><path d="M5.2 12.133L22.533 12.133L22.533 -12.133L5.2 -12.133"/><path d="M6.933 0L13.867 -2.6L13.867 2.6L6.933 0Z" fill="currentColor"/><circle cx="11.267" cy="0" r="19.067"/><path d="M17.333 -17.333L17.333 -12.133"/><circle cx="17.333" cy="-12.133" r="1.733" fill="currentColor"/><circle cx="17.333" cy="12.133" r="1.733" fill="currentColor"/><path d="M17.333 17.333L17.333 0L5.2 0"/><path d="M19.933 -2.6L25.133 -2.6"/><path d="M22.533 -2.6L19.933 1.733L25.133 1.733L22.533 -2.6"/>',

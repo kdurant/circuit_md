@@ -4,7 +4,7 @@ function fail(line, message) {
     throw new SyntaxError(`第 ${line} 行：${message}`);
 }
 
-const supported = new Set(['R', 'C', 'L', 'V', 'I', 'D', 'Q', 'M', 'E']);
+const supported = new Set(['R', 'C', 'L', 'V', 'I', 'D', 'Q', 'M', 'E', 'F']);
 
 const units = { R: 'Ω', C: 'F', L: 'H', V: 'V', I: 'A' };
 const prefixes = { t: 'T', g: 'G', meg: 'M', k: 'k', m: 'm', u: 'µ', n: 'n', p: 'p', f: 'f' };
@@ -110,6 +110,10 @@ function parseNetlist(source) {
     const modelTypes = new Map();
     const comments = leadingCaption(source);
     let title = '';
+    let subcircuit;
+    let inSubcircuit = false;
+    const portNames = new Map();
+    const normalizePin = token => portNames.get(token.toUpperCase()) ?? normalizeNode(token);
 
     const addNode = node => {
         if (!nodeSet.has(node)) {
@@ -134,6 +138,30 @@ function parseNetlist(source) {
         if (text.startsWith('.')) {
             const command = text.split(/\s+/)[0].toLowerCase();
             if (command === '.end') break;
+            if (command === '.subckt') {
+                if (subcircuit || components.length) fail(line, '暂不支持顶层器件与子电路混合、多个或嵌套的 .subckt 定义');
+                const [, name, ...ports] = splitSpiceTokens(text);
+                if (!name) fail(line, '.subckt 缺少子电路名称');
+                for (const port of ports) {
+                    if (/^(?:params:|param:)$|=/.test(port.toLowerCase())) fail(line, '暂不支持 .subckt 端口列表中的参数声明');
+                    const node = normalizeNode(port);
+                    const key = node.toUpperCase();
+                    if (portNames.has(key)) fail(line, `.subckt 端口 ${port} 重复`);
+                    portNames.set(key, node);
+                }
+                subcircuit = { name, ports: [...portNames.values()], line };
+                inSubcircuit = true;
+                continue;
+            }
+            if (command === '.ends') {
+                if (!inSubcircuit) fail(line, '.ends 没有对应的 .subckt');
+                const [, name, ...extra] = splitSpiceTokens(text);
+                if (extra.length || (name && name.toUpperCase() !== subcircuit.name.toUpperCase())) {
+                    fail(line, `.ends 应结束子电路 ${subcircuit.name}`);
+                }
+                inSubcircuit = false;
+                continue;
+            }
             if (command === '.title') {
                 title = text.slice(6).trim();
                 continue;
@@ -143,12 +171,13 @@ function parseNetlist(source) {
                 if (model) modelTypes.set(model[1].toUpperCase(), model[2].toUpperCase());
                 continue;
             }
-            if (/^\.(?:subckt|ends|include|lib)$/i.test(command)) {
+            if (command === '.include' || command === '.lib') {
                 fail(line, `暂不支持 SPICE 指令 ${text.split(/\s+/)[0]}`);
             }
             if (!ignoredDirectives.test(command)) fail(line, `无法识别的 SPICE 指令 ${text.split(/\s+/)[0]}`);
             continue;
         }
+        if (subcircuit && !inSubcircuit) fail(line, '暂不支持顶层器件与子电路定义混合');
         const tokens = splitSpiceTokens(text);
         const name = tokens[0];
         const type = name[0].toUpperCase();
@@ -158,7 +187,7 @@ function parseNetlist(source) {
         names.add(name.toLowerCase());
         if (type === 'Q') {
             if (tokens.length < 5) fail(line, `${name} 的 BJT 语句应为 Q 位号 集电极 基极 发射极 模型`);
-            const nodes = tokens.slice(1, 4).map(normalizeNode);
+            const nodes = tokens.slice(1, 4).map(normalizePin);
             const model = tokens[4];
             nodes.forEach(addNode);
             components.push({ name, kind: 'NPN', type: 'Q', model, nodes, pinNames: ['C', 'B', 'E'], n1: nodes[0], n2: nodes[1], n3: nodes[2], value: model, line, order: components.length });
@@ -166,7 +195,7 @@ function parseNetlist(source) {
         }
         if (type === 'M') {
             if (tokens.length < 6) fail(line, `${name} 的 MOS 语句应为 M 位号 漏极 栅极 源极 体端 模型`);
-            const nodes = [tokens[1], tokens[2], tokens[3], tokens[4]].map(normalizeNode);
+            const nodes = tokens.slice(1, 5).map(normalizePin);
             if (nodes[3] !== nodes[2]) fail(line, `暂不支持 ${name} 的体端与源端分开连接`);
             const model = tokens[5];
             [nodes[0], nodes[1], nodes[2]].forEach(addNode);
@@ -175,15 +204,20 @@ function parseNetlist(source) {
         }
         if (type === 'E') {
             if (tokens.length < 6) fail(line, `${name} 的压控电压源语句应为 E 位号 输出正 输出负 控制正 控制负 增益`);
-            const nodes = tokens.slice(1, 5).map(normalizeNode);
+            const nodes = tokens.slice(1, 5).map(normalizePin);
             nodes.forEach(addNode);
             components.push({ name, kind: 'E', type: 'E', nodes, pinNames: ['N+', 'N-', 'C+', 'C-'], n1: nodes[0], n2: nodes[1], n3: nodes[2], n4: nodes[3], value: tokens[5], line, order: components.length });
             continue;
         }
-        const n1 = normalizeNode(tokens[1]);
-        const n2 = normalizeNode(tokens[2]);
+        const n1 = normalizePin(tokens[1]);
+        const n2 = normalizePin(tokens[2]);
+        let controlSource;
         let value;
-        if (type === 'D') {
+        if (type === 'F') {
+            if (tokens.length !== 5) fail(line, `${name} 的流控电流源语句应为：位号 输出正 输出负 控制电压源 增益`);
+            controlSource = tokens[3];
+            value = tokens[4];
+        } else if (type === 'D') {
             value = tokens[3];
         } else if (type === 'V' || type === 'I') {
             const rest = tokens.slice(3);
@@ -201,15 +235,26 @@ function parseNetlist(source) {
         }
         addNode(n1);
         addNode(n2);
-        components.push({ name, kind: type, type, n1, n2, nodes: [n1, n2], pinNames: ['1', '2'], value, line, order: components.length });
+        const component = { name, kind: type, type, n1, n2, nodes: [n1, n2], pinNames: ['1', '2'], value, line, order: components.length };
+        if (controlSource) component.controlSource = controlSource;
+        components.push(component);
     }
 
+    if (inSubcircuit) fail(subcircuit.line, `.subckt ${subcircuit.name} 缺少 .ends`);
     if (!components.length) fail(statements.at(-1)?.line ?? 1, 'SPICE 网表中没有可绘制的元件');
+    const voltageSources = new Map(components.filter(component => component.type === 'V')
+        .map(component => [component.name.toUpperCase(), component.name]));
     for (const component of components) {
         if (component.type === 'Q') component.kind = modelTypes.get(component.model.toUpperCase()) === 'PNP' ? 'PNP' : 'NPN';
         if (component.type === 'M') component.kind = modelTypes.get(component.model.toUpperCase()) === 'PMOS' ? 'PMOS' : 'NMOS';
+        if (component.type === 'F') {
+            const source = voltageSources.get(component.controlSource.toUpperCase());
+            if (!source) fail(component.line, `${component.name} 的控制支路 ${component.controlSource} 必须引用已定义的独立电压源`);
+            component.controlSource = source;
+            component.value = `${component.value} × I(${source})`;
+        }
     }
-    return { title, comments, components, nodeOrder, nodeSet };
+    return { title, comments, components, nodeOrder, nodeSet, subcircuit };
 }
 
 function buildNetlist({ components, nodeOrder }) {
@@ -220,17 +265,21 @@ function buildNetlist({ components, nodeOrder }) {
         });
     }
     return {
-        components: components.map(({ name, kind, value, nodes, pinNames }) => ({
+        components: components.map(({ name, kind, value, nodes, pinNames, controlSource }) => ({
             name, kind, value,
-            pins: nodes.map((node, index) => ({ name: pinNames[index], net: node }))
+            pins: nodes.map((node, index) => ({ name: pinNames[index], net: node })),
+            ...(controlSource ? { controlSource } : {})
         })),
         nets: nodeOrder.map(node => ({ name: node, aliases: [], pins: pinsByNode.get(node).sort() }))
     };
 }
 
 function chooseTerminals(parsed) {
-    const { components, nodeOrder, nodeSet } = parsed;
-    if (!nodeSet.has('GND')) {
+    const { components, nodeOrder, nodeSet, subcircuit } = parsed;
+    const connectedPorts = subcircuit?.ports.filter(port => nodeSet.has(port)) ?? [];
+    const bottom = nodeSet.has('GND') ? 'GND' : connectedPorts.find(port => /^vss$/i.test(port)) ?? connectedPorts[0];
+    if (!bottom) {
+        if (subcircuit) fail(subcircuit.line, '子电路需要至少一个已连接的端口或接地节点作为布局参考');
         fail(components[0].line, 'SPICE 网表缺少接地节点 0 或 GND');
     }
     const incident = new Map(nodeOrder.map(node => [node, 0]));
@@ -242,16 +291,16 @@ function chooseTerminals(parsed) {
     for (const component of components) {
         if (component.kind !== 'V' || !/^V$/i.test(component.kind)) continue;
         const positive = component.n1;
-        if (positive !== 'GND') sourceVotes.set(positive, (sourceVotes.get(positive) ?? 0) + 1);
+        if (positive !== bottom) sourceVotes.set(positive, (sourceVotes.get(positive) ?? 0) + 1);
     }
     let top;
     if (sourceVotes.size) {
         top = [...sourceVotes.entries()].sort((a, b) => b[1] - a[1])[0][0];
     } else {
-        top = nodeOrder.filter(node => node !== 'GND')
+        top = connectedPorts.find(port => port !== bottom) ?? nodeOrder.filter(node => node !== bottom)
             .sort((a, b) => incident.get(b) - incident.get(a))[0];
     }
-    if (!top || top === 'GND') fail(components[0].line, '无法确定 SPICE 电路的顶部节点');
+    if (!top) fail(components[0].line, '无法确定 SPICE 电路的顶部节点');
     // 检查主电路是否全部连通。
     const adjacency = new Map(nodeOrder.map(node => [node, []]));
     for (const component of components) {
@@ -271,7 +320,7 @@ function chooseTerminals(parsed) {
         fail(components.find(component => component.n1 === missing || component.n2 === missing)?.line ?? 1,
             'SPICE 网表包含未连接到主电路的独立子图');
     }
-    return { top, bottom: 'GND' };
+    return { top, bottom };
 }
 
 function buildTree(parsed, edgeIds, top, bottom) {
@@ -390,7 +439,7 @@ function shiftBlock(block, dx, dy) {
 function layoutTree(tree) {
     if (tree.type === 'leaf') {
         const edge = tree.edge;
-        const labelWidth = textWidth(edge.value);
+        const labelWidth = textWidth(`${edge.name} ${edge.value}`);
         const width = Math.max(136, 2 * (24 + labelWidth + 8));
         const anchor = width / 2;
         const pin1Top = edge.n1 === tree.top;
@@ -398,7 +447,10 @@ function layoutTree(tree) {
             type: 'leaf',
             width, height: 96, anchorX: anchor,
             topSpan: [anchor, anchor], bottomSpan: [anchor, anchor],
-            components: [{ name: edge.name, kind: edge.kind, value: edge.value, angle: pin1Top ? 90 : 270, cx: anchor, cy: 48 }],
+            components: [{
+                name: edge.name, kind: edge.kind, value: edge.value,
+                angle: pin1Top ? 90 : 270, cx: anchor, cy: 48
+            }],
             wires: [[anchor, 0, anchor, 22], [anchor, 74, anchor, 96]],
             dots: [], internal: []
         };
@@ -510,7 +562,7 @@ function assignLevels(parsed, bottom) {
 export function parseSpice(source, options = {}) {
     const parsed = parseNetlist(source);
     const { top, bottom } = chooseTerminals(parsed);
-    const allTwoPin = parsed.components.every(component => ['R', 'C', 'L', 'V', 'I', 'D'].includes(component.kind));
+    const allTwoPin = parsed.components.every(component => ['R', 'C', 'L', 'V', 'I', 'D', 'F'].includes(component.kind));
     let block;
     if (allTwoPin) {
         const levels = assignLevels(parsed, bottom);
@@ -530,13 +582,14 @@ export function parseSpice(source, options = {}) {
         block = layoutAdvanced(parsed, top, bottom);
     }
     const comments = parsed.comments ?? [];
+    const ports = parsed.subcircuit?.ports ?? [];
+    const ground = bottom === 'GND';
     const captionWidth = Math.max(0, ...comments.map(line => textWidth(line) * 1.08));
-    const width = Math.max(block.width + 56, Math.ceil(captionWidth) + 56);
+    const portPadding = ground ? 28 : Math.max(28, Math.ceil(textWidth(bottom) / 2) + 8);
+    const width = Math.max(block.width + 2 * portPadding, Math.ceil(captionWidth) + 56);
     const leftPad = Math.round((width - block.width) / 2);
     const topPad = 34 + (comments.length ? comments.length * 24 + 6 : 0);
-    const ground = bottom === 'GND';
-    const bottomPad = ground ? 42 : 24;
-    const height = block.height + topPad + bottomPad;
+    const height = block.height + topPad + 42;
     const layout = {
         width, height,
         components: block.components.map(point => ({ ...point, cx: point.cx + leftPad, cy: point.cy + topPad })),
@@ -546,25 +599,29 @@ export function parseSpice(source, options = {}) {
         captions: comments.map((text, index) => ({ text, x: width / 2, y: 24 + index * 24, anchor: 'middle' }))
     };
     const dedupeDots = list => [...new Map(list.map(([x, y]) => [`${x.toFixed(2)},${y.toFixed(2)}`, [x, y]])).values()];
-    if (visibleNode(top) && !block.hideTopLabel) {
+    if ((visibleNode(top) || ports.includes(top)) && !block.hideTopLabel) {
         const topPosition = block.topNode ?? { x: block.topSpan[0], y: 0 };
         layout.labels.push({ text: top, x: topPosition.x + leftPad, y: topPosition.y + topPad - 12, anchor: 'start' });
     }
     for (const node of block.internal) {
-        if (visibleNode(node.name)) {
+        if (visibleNode(node.name) || ports.includes(node.name)) {
             layout.labels.push({ text: node.name, x: node.x + leftPad + 10, y: node.y + topPad + (node.labelOffsetY ?? -8), anchor: 'start' });
             if (node.dot !== false) layout.dots.push([node.x + leftPad, node.y + topPad]);
         }
     }
+    const gx = block.anchorX + leftPad, gy = block.height + topPad;
     if (ground) {
-        const gx = block.anchorX + leftPad, gy = block.height + topPad;
         layout.ground = { x: gx, y: gy };
-        if (block.bottomSpan[0] < block.anchorX || block.bottomSpan[1] > block.anchorX) layout.dots.push([gx, gy]);
+    } else {
+        layout.referencePort = { name: bottom, x: gx, y: gy + 12 };
+        layout.wires.push([gx, gy, gx, gy + 12]);
+        layout.labels.push({ text: bottom, x: gx, y: gy + 33, anchor: 'middle' });
     }
+    if (block.bottomSpan[0] < block.anchorX || block.bottomSpan[1] > block.anchorX) layout.dots.push([gx, gy]);
     layout.dots = dedupeDots(layout.dots);
     const diagram = {
         mode: 'spice',
-        title: parsed.title,
+        title: parsed.title || parsed.subcircuit?.name || '',
         comments,
         layout,
         points: [], wires: [],
@@ -572,6 +629,7 @@ export function parseSpice(source, options = {}) {
         netlist: buildNetlist(parsed),
         warnings: []
     };
+    if (parsed.subcircuit) diagram.subcircuit = { name: parsed.subcircuit.name, ports };
     for (const warning of diagram.warnings) options.onWarning?.(warning);
     return diagram;
 }

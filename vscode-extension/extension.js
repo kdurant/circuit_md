@@ -5799,6 +5799,12 @@ MarkdownIt.prototype.renderInline = function(src, env) {
 var lib_default = MarkdownIt;
 
 // src/symbols.js
+var symbols_exports = {};
+__export(symbols_exports, {
+  symbolColor: () => symbolColor,
+  symbols: () => symbols
+});
+var symbolColor = "#840000";
 var symbols = {
   R: '<path d="M-26 0H-17.333M26 0H17.333"/><rect x="-17.333" y="-6.933" width="34.667" height="13.867"/>',
   C: '<path d="M-26 0H-6.933M26 0H6.933"/><path d="M-5.2 -13.867V13.867M5.2 -13.867V13.867" stroke-width="4.2"/>',
@@ -5806,6 +5812,7 @@ var symbols = {
   D: '<path d="M-26 0H-8.667M-8.667 -8.667V8.667L8.667 0ZM8.667 -8.667V8.667M8.667 0H26"/>',
   V: '<path d="M-34.667 0H-17.333M17.333 0H34.667"/><path d="M-1.733 8.667L-1.733 -8.667"/><path d="M1.733 5.2L1.733 8.667"/><path d="M1.733 -1.733L1.733 1.733"/><path d="M1.733 -8.667L1.733 -5.2"/><circle cx="0" cy="0" r="17.333"/><text x="-13" y="0" text-anchor="middle" dominant-baseline="central" fill="currentColor" stroke="none" font-size="11" font-weight="600">+</text>',
   I: '<path d="M-34.667 0H-17.333M17.333 0H34.667"/><path d="M-1.733 8.667L-1.733 -8.667"/><path d="M1.733 5.2L1.733 8.667"/><path d="M1.733 -1.733L1.733 1.733"/><path d="M1.733 -8.667L1.733 -5.2"/><path d="M-12.133 1.733L-8.667 0L-12.133 -1.733"/><path d="M-8.667 0L-15.6 0"/><circle cx="0" cy="0" r="17.333"/>',
+  F: `<path d="M-26 0H-17.333M17.333 0H26M-17.333 0L0 -17.333L17.333 0L0 17.333Z" fill="none" stroke="${symbolColor}" stroke-width="2.6"/><path d="M-11 -1.5H2V-6L11 0L2 6V1.5H-11Z" fill="${symbolColor}" stroke="none"/>`,
   NPN: '<path d="M-34.667 0H-17.333M17.333 -34.667V-17.333M17.333 17.333V34.667"/><path d="M-17.333 0L4.333 0"/><path d="M4.333 -13L4.333 13" stroke-width="4.2"/><path d="M4.333 -4.333L17.333 -17.333"/><path d="M4.333 4.333L17.333 17.333"/><circle cx="8.667" cy="0" r="19.24"/><path d="M8.667 12.133L12.133 8.667L15.6 15.6L8.667 12.133Z" fill="currentColor"/>',
   PNP: '<path d="M-34.667 0H-17.333M17.333 -34.667V-17.333M17.333 17.333V34.667"/><path d="M-17.333 0L4.333 0"/><path d="M4.333 -13L4.333 13" stroke-width="4.2"/><path d="M4.333 -4.333L17.333 -17.333"/><path d="M4.333 4.333L17.333 17.333"/><circle cx="8.667" cy="0" r="19.24"/><path d="M15.6 12.133L12.133 15.6L8.667 8.667L15.6 12.133Z" fill="currentColor"/>',
   NMOS: '<path d="M-34.667 0H-17.333M17.333 -34.667V-17.333M17.333 17.333V34.667"/><path d="M1.733 -13L1.733 13"/><path d="M1.733 0L-17.333 0"/><path d="M5.2 -15.6L5.2 -8.667"/><path d="M5.2 -3.467L5.2 3.467"/><path d="M5.2 8.667L5.2 15.6"/><path d="M5.2 12.133L22.533 12.133L22.533 -12.133L5.2 -12.133"/><path d="M6.933 0L13.867 -2.6L13.867 2.6L6.933 0Z" fill="currentColor"/><circle cx="11.267" cy="0" r="19.067"/><path d="M17.333 -17.333L17.333 -12.133"/><circle cx="17.333" cy="-12.133" r="1.733" fill="currentColor"/><circle cx="17.333" cy="12.133" r="1.733" fill="currentColor"/><path d="M17.333 17.333L17.333 0L5.2 0"/><path d="M19.933 -2.6L25.133 -2.6"/><path d="M22.533 -2.6L19.933 1.733L25.133 1.733L22.533 -2.6"/>',
@@ -5818,7 +5825,7 @@ var symbols = {
 function fail(line, message) {
   throw new SyntaxError(`\u7B2C ${line} \u884C\uFF1A${message}`);
 }
-var twoPinKinds = /* @__PURE__ */ new Set(["R", "C", "L", "D", "V", "I"]);
+var twoPinKinds = /* @__PURE__ */ new Set(["R", "C", "L", "D", "V", "I", "F"]);
 var transistorKinds = /* @__PURE__ */ new Set(["NPN", "PNP", "NMOS", "PMOS"]);
 function textWidth(text2) {
   return Array.from(String(text2)).reduce((sum, char) => sum + (char.charCodeAt(0) < 128 ? 10 : 15), 0);
@@ -5827,7 +5834,7 @@ function halfLength(kind) {
   return kind === "V" || kind === "I" ? 34.67 : 26;
 }
 function labelGap(kind) {
-  return kind === "V" || kind === "I" ? 23 : kind === "C" ? 19 : kind === "L" ? 12 : kind === "D" ? 15 : transistorKinds.has(kind) ? 32 : kind === "E" ? 24 : 15;
+  return kind === "V" || kind === "I" || kind === "F" ? 23 : kind === "C" ? 19 : kind === "L" ? 12 : kind === "D" ? 15 : transistorKinds.has(kind) ? 32 : kind === "E" ? 24 : 15;
 }
 function rotate(x, y, degrees) {
   const rad = degrees * Math.PI / 180;
@@ -5854,27 +5861,29 @@ function createCanvas() {
       point.labelAnchor = "start";
     }
     components.push(point);
-    const lw = textWidth(point.showReference ? `${name} ${value}` : value);
     if (kind === "OPAMP") {
       touch(x - 58, y - 44);
       touch(x + 60, y + 44);
     } else if (transistorKinds.has(kind)) {
       touch(x - 42, y - 42);
-      touch(x + 44 + lw + 8, y + 42);
+      touch(x + 44, y + 42);
     } else if (kind === "E") {
       touch(x - 58, y - 40);
-      touch(x + 42 + lw + 8, y + 40);
+      touch(x + 42, y + 40);
     } else if (point.horizontalLabel || Math.abs(angle % 180) === 0) {
-      const half = Math.max(halfLength(kind), point.showReference ? lw / 2 : 0);
+      const half = halfLength(kind);
       touch(x - half - 8, y - 42);
       touch(x + half + 8, y + 24);
-    } else if (point.showReference) {
-      touch(x - 24, y - 40);
-      touch(x + point.labelX + lw + 8, y + 40);
     } else {
-      touch(x - 38, y - 40);
-      touch(x + 30 + lw + 8, y + 40);
+      touch(x - 24, y - 40);
+      touch(x + 24, y + 40);
     }
+    const labelWidth = textWidth(kind === "OPAMP" ? value : `${name} ${value}`);
+    const labelX = x + point.labelX;
+    const labelY = y + point.labelY;
+    const labelLeft = labelX - (point.labelAnchor === "middle" ? labelWidth / 2 : point.labelAnchor === "end" ? labelWidth : 0);
+    touch(labelLeft, labelY - 16);
+    touch(labelLeft + labelWidth, labelY + 4);
     return point;
   }
   function segment(x1, y1, x2, y2) {
@@ -6005,15 +6014,7 @@ function layoutLayeredNetwork(parsed, bottom) {
         }
       }
       const pin1Left = comp.n1 === nodes[left];
-      const point = canvas.add(
-        comp.name,
-        comp.kind,
-        comp.value,
-        centerX,
-        y,
-        pin1Left ? 0 : 180,
-        { showReference: true }
-      );
+      const point = canvas.add(comp.name, comp.kind, comp.value, centerX, y, pin1Left ? 0 : 180);
       canvas.segment(xLeft, y, canvas.pin(point, pin1Left ? 1 : 2).x, y);
       canvas.segment(canvas.pin(point, pin1Left ? 2 : 1).x, y, xRight, y);
       track++;
@@ -6026,15 +6027,7 @@ function layoutLayeredNetwork(parsed, bottom) {
     if (max > min) canvas.segment(min, nodeRowY, max, nodeRowY);
     for (const { comp, x } of columns) {
       const pin1Top = comp.n1 !== bottom;
-      const point = canvas.add(
-        comp.name,
-        comp.kind,
-        comp.value,
-        x,
-        centerY,
-        pin1Top ? 90 : 270,
-        { showReference: true }
-      );
+      const point = canvas.add(comp.name, comp.kind, comp.value, x, centerY, pin1Top ? 90 : 270);
       canvas.segment(x, nodeRowY, x, canvas.pin(point, pin1Top ? 1 : 2).y);
       canvas.segment(x, canvas.pin(point, pin1Top ? 2 : 1).y, x, groundY);
       if (x > minColumn && x < maxColumn) canvas.dot(x, groundY);
@@ -6105,7 +6098,7 @@ function layoutBridge(parsed, top, bottom) {
   diodePoint(d1, nodes.acp, nodes.output, -16, -16, "end");
   diodePoint(d2, nodes.acn, nodes.output, 16, -16, "start");
   diodePoint(d3, nodes.bottom, nodes.acp, -16, 20, "end");
-  diodePoint(d4, nodes.bottom, nodes.acn, 16, 20, "start");
+  diodePoint(d4, nodes.bottom, nodes.acn, 0, 20, "start");
   const v = canvas.add(source.name, "V", source.value, 60, (nodes.acp.y + 450) / 2, 90);
   const vp1 = canvas.pin(v, "1"), vp2 = canvas.pin(v, "2");
   canvas.path([[nodes.acp.x, nodes.acp.y], [vp1.x, nodes.acp.y], [vp1.x, vp1.y]]);
@@ -6147,7 +6140,7 @@ function layoutBridge(parsed, top, bottom) {
 function visibleName(name) {
   return !!name && name !== "GND" && !/^\/?Net-[-_(]/.test(name) && !/^\/?Net-_/.test(name) && !name.startsWith("_");
 }
-function layoutTransistor(parsed, top, bottom) {
+function layoutTransistor(parsed, bottom) {
   const { components } = parsed;
   const active = requireComponent(components[0].line, components.find((c) => transistorKinds.has(c.kind)), "\u4E09\u6781\u7BA1\u6216 MOS \u5668\u4EF6");
   const isBJT = active.type === "Q";
@@ -6249,9 +6242,11 @@ function layoutTransistor(parsed, top, bottom) {
   }
   const groundX = 365;
   canvas.dot(groundX, groundY);
-  if (visibleName(top)) canvas.node(top, supplyTop.x, railY);
+  canvas.node(supplyNode, supplyTop.x, railY, { labelOffsetY: -12, dot: false });
   if (visibleName(inputNode)) canvas.node(inputNode, inputTop.x, baseY);
-  return canvas.finish({ ground: { x: groundX, y: groundY }, top: { x: supplyTop.x, y: railY }, bottomSpan: [supplyBottom.x, outX], topSpan: [supplyTop.x, supplyTop.x] });
+  const block2 = canvas.finish({ ground: { x: groundX, y: groundY }, top: { x: supplyTop.x, y: railY }, bottomSpan: [supplyBottom.x, outX], topSpan: [supplyTop.x, supplyTop.x] });
+  block2.hideTopLabel = true;
+  return block2;
 }
 function sourceAngle(source, positiveNode) {
   return source.n1 === positiveNode ? 90 : 270;
@@ -6432,8 +6427,10 @@ function centerLabel(canvas, name, x, y) {
   canvas.node(name, x, y);
 }
 function layoutAdvanced(parsed, top, bottom) {
+  const currentControlledSource = parsed.components.find((component) => component.kind === "F");
+  if (currentControlledSource) fail(currentControlledSource.line, "\u542B\u6D41\u63A7\u7535\u6D41\u6E90 F \u7684\u7535\u8DEF\u76EE\u524D\u4EC5\u652F\u6301\u5355\u5C42\u6216\u4E32\u5E76\u8054\u5E03\u5C40");
   const kinds = new Set(parsed.components.map((c) => c.kind));
-  if ([...kinds].some((kind) => transistorKinds.has(kind))) return layoutTransistor(parsed, top, bottom);
+  if ([...kinds].some((kind) => transistorKinds.has(kind))) return layoutTransistor(parsed, bottom);
   if (kinds.has("E")) return layoutControlled(parsed, top, bottom);
   return layoutBridge(parsed, top, bottom);
 }
@@ -6442,7 +6439,7 @@ function layoutAdvanced(parsed, top, bottom) {
 function fail2(line, message) {
   throw new SyntaxError(`\u7B2C ${line} \u884C\uFF1A${message}`);
 }
-var supported = /* @__PURE__ */ new Set(["R", "C", "L", "V", "I", "D", "Q", "M", "E"]);
+var supported = /* @__PURE__ */ new Set(["R", "C", "L", "V", "I", "D", "Q", "M", "E", "F"]);
 var units = { R: "\u03A9", C: "F", L: "H", V: "V", I: "A" };
 var prefixes = { t: "T", g: "G", meg: "M", k: "k", m: "m", u: "\xB5", n: "n", p: "p", f: "f" };
 var ignoredDirectives = /^\.(?:title|end|op|dc|ac|tran|noise|tf|pz|sens|four|meas|measure|model|param|options|option|temp|print|plot|probe|save|nodeset|ic|width|global|func|step|control)\b/i;
@@ -6527,6 +6524,10 @@ function parseNetlist(source) {
   const modelTypes = /* @__PURE__ */ new Map();
   const comments = leadingCaption(source);
   let title = "";
+  let subcircuit;
+  let inSubcircuit = false;
+  const portNames = /* @__PURE__ */ new Map();
+  const normalizePin = (token) => portNames.get(token.toUpperCase()) ?? normalizeNode(token);
   const addNode = (node) => {
     if (!nodeSet.has(node)) {
       nodeSet.add(node);
@@ -6549,6 +6550,30 @@ function parseNetlist(source) {
     if (text2.startsWith(".")) {
       const command = text2.split(/\s+/)[0].toLowerCase();
       if (command === ".end") break;
+      if (command === ".subckt") {
+        if (subcircuit || components.length) fail2(line, "\u6682\u4E0D\u652F\u6301\u9876\u5C42\u5668\u4EF6\u4E0E\u5B50\u7535\u8DEF\u6DF7\u5408\u3001\u591A\u4E2A\u6216\u5D4C\u5957\u7684 .subckt \u5B9A\u4E49");
+        const [, name2, ...ports] = splitSpiceTokens(text2);
+        if (!name2) fail2(line, ".subckt \u7F3A\u5C11\u5B50\u7535\u8DEF\u540D\u79F0");
+        for (const port of ports) {
+          if (/^(?:params:|param:)$|=/.test(port.toLowerCase())) fail2(line, "\u6682\u4E0D\u652F\u6301 .subckt \u7AEF\u53E3\u5217\u8868\u4E2D\u7684\u53C2\u6570\u58F0\u660E");
+          const node = normalizeNode(port);
+          const key = node.toUpperCase();
+          if (portNames.has(key)) fail2(line, `.subckt \u7AEF\u53E3 ${port} \u91CD\u590D`);
+          portNames.set(key, node);
+        }
+        subcircuit = { name: name2, ports: [...portNames.values()], line };
+        inSubcircuit = true;
+        continue;
+      }
+      if (command === ".ends") {
+        if (!inSubcircuit) fail2(line, ".ends \u6CA1\u6709\u5BF9\u5E94\u7684 .subckt");
+        const [, name2, ...extra] = splitSpiceTokens(text2);
+        if (extra.length || name2 && name2.toUpperCase() !== subcircuit.name.toUpperCase()) {
+          fail2(line, `.ends \u5E94\u7ED3\u675F\u5B50\u7535\u8DEF ${subcircuit.name}`);
+        }
+        inSubcircuit = false;
+        continue;
+      }
       if (command === ".title") {
         title = text2.slice(6).trim();
         continue;
@@ -6558,12 +6583,13 @@ function parseNetlist(source) {
         if (model) modelTypes.set(model[1].toUpperCase(), model[2].toUpperCase());
         continue;
       }
-      if (/^\.(?:subckt|ends|include|lib)$/i.test(command)) {
+      if (command === ".include" || command === ".lib") {
         fail2(line, `\u6682\u4E0D\u652F\u6301 SPICE \u6307\u4EE4 ${text2.split(/\s+/)[0]}`);
       }
       if (!ignoredDirectives.test(command)) fail2(line, `\u65E0\u6CD5\u8BC6\u522B\u7684 SPICE \u6307\u4EE4 ${text2.split(/\s+/)[0]}`);
       continue;
     }
+    if (subcircuit && !inSubcircuit) fail2(line, "\u6682\u4E0D\u652F\u6301\u9876\u5C42\u5668\u4EF6\u4E0E\u5B50\u7535\u8DEF\u5B9A\u4E49\u6DF7\u5408");
     const tokens = splitSpiceTokens(text2);
     const name = tokens[0];
     const type = name[0].toUpperCase();
@@ -6573,7 +6599,7 @@ function parseNetlist(source) {
     names.add(name.toLowerCase());
     if (type === "Q") {
       if (tokens.length < 5) fail2(line, `${name} \u7684 BJT \u8BED\u53E5\u5E94\u4E3A Q \u4F4D\u53F7 \u96C6\u7535\u6781 \u57FA\u6781 \u53D1\u5C04\u6781 \u6A21\u578B`);
-      const nodes = tokens.slice(1, 4).map(normalizeNode);
+      const nodes = tokens.slice(1, 4).map(normalizePin);
       const model = tokens[4];
       nodes.forEach(addNode);
       components.push({ name, kind: "NPN", type: "Q", model, nodes, pinNames: ["C", "B", "E"], n1: nodes[0], n2: nodes[1], n3: nodes[2], value: model, line, order: components.length });
@@ -6581,7 +6607,7 @@ function parseNetlist(source) {
     }
     if (type === "M") {
       if (tokens.length < 6) fail2(line, `${name} \u7684 MOS \u8BED\u53E5\u5E94\u4E3A M \u4F4D\u53F7 \u6F0F\u6781 \u6805\u6781 \u6E90\u6781 \u4F53\u7AEF \u6A21\u578B`);
-      const nodes = [tokens[1], tokens[2], tokens[3], tokens[4]].map(normalizeNode);
+      const nodes = tokens.slice(1, 5).map(normalizePin);
       if (nodes[3] !== nodes[2]) fail2(line, `\u6682\u4E0D\u652F\u6301 ${name} \u7684\u4F53\u7AEF\u4E0E\u6E90\u7AEF\u5206\u5F00\u8FDE\u63A5`);
       const model = tokens[5];
       [nodes[0], nodes[1], nodes[2]].forEach(addNode);
@@ -6590,15 +6616,20 @@ function parseNetlist(source) {
     }
     if (type === "E") {
       if (tokens.length < 6) fail2(line, `${name} \u7684\u538B\u63A7\u7535\u538B\u6E90\u8BED\u53E5\u5E94\u4E3A E \u4F4D\u53F7 \u8F93\u51FA\u6B63 \u8F93\u51FA\u8D1F \u63A7\u5236\u6B63 \u63A7\u5236\u8D1F \u589E\u76CA`);
-      const nodes = tokens.slice(1, 5).map(normalizeNode);
+      const nodes = tokens.slice(1, 5).map(normalizePin);
       nodes.forEach(addNode);
       components.push({ name, kind: "E", type: "E", nodes, pinNames: ["N+", "N-", "C+", "C-"], n1: nodes[0], n2: nodes[1], n3: nodes[2], n4: nodes[3], value: tokens[5], line, order: components.length });
       continue;
     }
-    const n1 = normalizeNode(tokens[1]);
-    const n2 = normalizeNode(tokens[2]);
+    const n1 = normalizePin(tokens[1]);
+    const n2 = normalizePin(tokens[2]);
+    let controlSource;
     let value;
-    if (type === "D") {
+    if (type === "F") {
+      if (tokens.length !== 5) fail2(line, `${name} \u7684\u6D41\u63A7\u7535\u6D41\u6E90\u8BED\u53E5\u5E94\u4E3A\uFF1A\u4F4D\u53F7 \u8F93\u51FA\u6B63 \u8F93\u51FA\u8D1F \u63A7\u5236\u7535\u538B\u6E90 \u589E\u76CA`);
+      controlSource = tokens[3];
+      value = tokens[4];
+    } else if (type === "D") {
       value = tokens[3];
     } else if (type === "V" || type === "I") {
       const rest = tokens.slice(3);
@@ -6616,14 +6647,24 @@ function parseNetlist(source) {
     }
     addNode(n1);
     addNode(n2);
-    components.push({ name, kind: type, type, n1, n2, nodes: [n1, n2], pinNames: ["1", "2"], value, line, order: components.length });
+    const component = { name, kind: type, type, n1, n2, nodes: [n1, n2], pinNames: ["1", "2"], value, line, order: components.length };
+    if (controlSource) component.controlSource = controlSource;
+    components.push(component);
   }
+  if (inSubcircuit) fail2(subcircuit.line, `.subckt ${subcircuit.name} \u7F3A\u5C11 .ends`);
   if (!components.length) fail2(statements.at(-1)?.line ?? 1, "SPICE \u7F51\u8868\u4E2D\u6CA1\u6709\u53EF\u7ED8\u5236\u7684\u5143\u4EF6");
+  const voltageSources = new Map(components.filter((component) => component.type === "V").map((component) => [component.name.toUpperCase(), component.name]));
   for (const component of components) {
     if (component.type === "Q") component.kind = modelTypes.get(component.model.toUpperCase()) === "PNP" ? "PNP" : "NPN";
     if (component.type === "M") component.kind = modelTypes.get(component.model.toUpperCase()) === "PMOS" ? "PMOS" : "NMOS";
+    if (component.type === "F") {
+      const source2 = voltageSources.get(component.controlSource.toUpperCase());
+      if (!source2) fail2(component.line, `${component.name} \u7684\u63A7\u5236\u652F\u8DEF ${component.controlSource} \u5FC5\u987B\u5F15\u7528\u5DF2\u5B9A\u4E49\u7684\u72EC\u7ACB\u7535\u538B\u6E90`);
+      component.controlSource = source2;
+      component.value = `${component.value} \xD7 I(${source2})`;
+    }
   }
-  return { title, comments, components, nodeOrder, nodeSet };
+  return { title, comments, components, nodeOrder, nodeSet, subcircuit };
 }
 function buildNetlist({ components, nodeOrder }) {
   const pinsByNode = new Map(nodeOrder.map((node) => [node, []]));
@@ -6633,18 +6674,22 @@ function buildNetlist({ components, nodeOrder }) {
     });
   }
   return {
-    components: components.map(({ name, kind, value, nodes, pinNames }) => ({
+    components: components.map(({ name, kind, value, nodes, pinNames, controlSource }) => ({
       name,
       kind,
       value,
-      pins: nodes.map((node, index) => ({ name: pinNames[index], net: node }))
+      pins: nodes.map((node, index) => ({ name: pinNames[index], net: node })),
+      ...controlSource ? { controlSource } : {}
     })),
     nets: nodeOrder.map((node) => ({ name: node, aliases: [], pins: pinsByNode.get(node).sort() }))
   };
 }
 function chooseTerminals(parsed) {
-  const { components, nodeOrder, nodeSet } = parsed;
-  if (!nodeSet.has("GND")) {
+  const { components, nodeOrder, nodeSet, subcircuit } = parsed;
+  const connectedPorts = subcircuit?.ports.filter((port) => nodeSet.has(port)) ?? [];
+  const bottom = nodeSet.has("GND") ? "GND" : connectedPorts.find((port) => /^vss$/i.test(port)) ?? connectedPorts[0];
+  if (!bottom) {
+    if (subcircuit) fail2(subcircuit.line, "\u5B50\u7535\u8DEF\u9700\u8981\u81F3\u5C11\u4E00\u4E2A\u5DF2\u8FDE\u63A5\u7684\u7AEF\u53E3\u6216\u63A5\u5730\u8282\u70B9\u4F5C\u4E3A\u5E03\u5C40\u53C2\u8003");
     fail2(components[0].line, "SPICE \u7F51\u8868\u7F3A\u5C11\u63A5\u5730\u8282\u70B9 0 \u6216 GND");
   }
   const incident = new Map(nodeOrder.map((node) => [node, 0]));
@@ -6656,15 +6701,15 @@ function chooseTerminals(parsed) {
   for (const component of components) {
     if (component.kind !== "V" || !/^V$/i.test(component.kind)) continue;
     const positive = component.n1;
-    if (positive !== "GND") sourceVotes.set(positive, (sourceVotes.get(positive) ?? 0) + 1);
+    if (positive !== bottom) sourceVotes.set(positive, (sourceVotes.get(positive) ?? 0) + 1);
   }
   let top;
   if (sourceVotes.size) {
     top = [...sourceVotes.entries()].sort((a, b) => b[1] - a[1])[0][0];
   } else {
-    top = nodeOrder.filter((node) => node !== "GND").sort((a, b) => incident.get(b) - incident.get(a))[0];
+    top = connectedPorts.find((port) => port !== bottom) ?? nodeOrder.filter((node) => node !== bottom).sort((a, b) => incident.get(b) - incident.get(a))[0];
   }
-  if (!top || top === "GND") fail2(components[0].line, "\u65E0\u6CD5\u786E\u5B9A SPICE \u7535\u8DEF\u7684\u9876\u90E8\u8282\u70B9");
+  if (!top) fail2(components[0].line, "\u65E0\u6CD5\u786E\u5B9A SPICE \u7535\u8DEF\u7684\u9876\u90E8\u8282\u70B9");
   const adjacency = new Map(nodeOrder.map((node) => [node, []]));
   for (const component of components) {
     const nodes = component.nodes ?? [component.n1, component.n2];
@@ -6685,7 +6730,7 @@ function chooseTerminals(parsed) {
       "SPICE \u7F51\u8868\u5305\u542B\u672A\u8FDE\u63A5\u5230\u4E3B\u7535\u8DEF\u7684\u72EC\u7ACB\u5B50\u56FE"
     );
   }
-  return { top, bottom: "GND" };
+  return { top, bottom };
 }
 function buildTree(parsed, edgeIds, top, bottom) {
   const { components } = parsed;
@@ -6803,7 +6848,7 @@ function shiftBlock(block2, dx, dy) {
 function layoutTree(tree) {
   if (tree.type === "leaf") {
     const edge = tree.edge;
-    const labelWidth = textWidth2(edge.value);
+    const labelWidth = textWidth2(`${edge.name} ${edge.value}`);
     const width2 = Math.max(136, 2 * (24 + labelWidth + 8));
     const anchor = width2 / 2;
     const pin1Top = edge.n1 === tree.top;
@@ -6814,7 +6859,14 @@ function layoutTree(tree) {
       anchorX: anchor,
       topSpan: [anchor, anchor],
       bottomSpan: [anchor, anchor],
-      components: [{ name: edge.name, kind: edge.kind, value: edge.value, angle: pin1Top ? 90 : 270, cx: anchor, cy: 48 }],
+      components: [{
+        name: edge.name,
+        kind: edge.kind,
+        value: edge.value,
+        angle: pin1Top ? 90 : 270,
+        cx: anchor,
+        cy: 48
+      }],
       wires: [[anchor, 0, anchor, 22], [anchor, 74, anchor, 96]],
       dots: [],
       internal: []
@@ -6931,7 +6983,7 @@ function assignLevels(parsed, bottom) {
 function parseSpice(source, options = {}) {
   const parsed = parseNetlist(source);
   const { top, bottom } = chooseTerminals(parsed);
-  const allTwoPin = parsed.components.every((component) => ["R", "C", "L", "V", "I", "D"].includes(component.kind));
+  const allTwoPin = parsed.components.every((component) => ["R", "C", "L", "V", "I", "D", "F"].includes(component.kind));
   let block2;
   if (allTwoPin) {
     const levels = assignLevels(parsed, bottom);
@@ -6951,13 +7003,14 @@ function parseSpice(source, options = {}) {
     block2 = layoutAdvanced(parsed, top, bottom);
   }
   const comments = parsed.comments ?? [];
+  const ports = parsed.subcircuit?.ports ?? [];
+  const ground = bottom === "GND";
   const captionWidth = Math.max(0, ...comments.map((line) => textWidth2(line) * 1.08));
-  const width = Math.max(block2.width + 56, Math.ceil(captionWidth) + 56);
+  const portPadding = ground ? 28 : Math.max(28, Math.ceil(textWidth2(bottom) / 2) + 8);
+  const width = Math.max(block2.width + 2 * portPadding, Math.ceil(captionWidth) + 56);
   const leftPad = Math.round((width - block2.width) / 2);
   const topPad = 34 + (comments.length ? comments.length * 24 + 6 : 0);
-  const ground = bottom === "GND";
-  const bottomPad = ground ? 42 : 24;
-  const height = block2.height + topPad + bottomPad;
+  const height = block2.height + topPad + 42;
   const layout = {
     width,
     height,
@@ -6968,25 +7021,29 @@ function parseSpice(source, options = {}) {
     captions: comments.map((text2, index) => ({ text: text2, x: width / 2, y: 24 + index * 24, anchor: "middle" }))
   };
   const dedupeDots = (list2) => [...new Map(list2.map(([x, y]) => [`${x.toFixed(2)},${y.toFixed(2)}`, [x, y]])).values()];
-  if (visibleNode(top) && !block2.hideTopLabel) {
+  if ((visibleNode(top) || ports.includes(top)) && !block2.hideTopLabel) {
     const topPosition = block2.topNode ?? { x: block2.topSpan[0], y: 0 };
     layout.labels.push({ text: top, x: topPosition.x + leftPad, y: topPosition.y + topPad - 12, anchor: "start" });
   }
   for (const node of block2.internal) {
-    if (visibleNode(node.name)) {
+    if (visibleNode(node.name) || ports.includes(node.name)) {
       layout.labels.push({ text: node.name, x: node.x + leftPad + 10, y: node.y + topPad + (node.labelOffsetY ?? -8), anchor: "start" });
       if (node.dot !== false) layout.dots.push([node.x + leftPad, node.y + topPad]);
     }
   }
+  const gx = block2.anchorX + leftPad, gy = block2.height + topPad;
   if (ground) {
-    const gx = block2.anchorX + leftPad, gy = block2.height + topPad;
     layout.ground = { x: gx, y: gy };
-    if (block2.bottomSpan[0] < block2.anchorX || block2.bottomSpan[1] > block2.anchorX) layout.dots.push([gx, gy]);
+  } else {
+    layout.referencePort = { name: bottom, x: gx, y: gy + 12 };
+    layout.wires.push([gx, gy, gx, gy + 12]);
+    layout.labels.push({ text: bottom, x: gx, y: gy + 33, anchor: "middle" });
   }
+  if (block2.bottomSpan[0] < block2.anchorX || block2.bottomSpan[1] > block2.anchorX) layout.dots.push([gx, gy]);
   layout.dots = dedupeDots(layout.dots);
   const diagram = {
     mode: "spice",
-    title: parsed.title,
+    title: parsed.title || parsed.subcircuit?.name || "",
     comments,
     layout,
     points: [],
@@ -6995,6 +7052,7 @@ function parseSpice(source, options = {}) {
     netlist: buildNetlist(parsed),
     warnings: []
   };
+  if (parsed.subcircuit) diagram.subcircuit = { name: parsed.subcircuit.name, ports };
   for (const warning of diagram.warnings) options.onWarning?.(warning);
   return diagram;
 }
@@ -7003,7 +7061,7 @@ function parseSpice(source, options = {}) {
 function escapeXml(text2) {
   return text2.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;");
 }
-var symbolColor = "#840000";
+var { symbols: symbols2, symbolColor: symbolColor2 = "#840000" } = symbols_exports;
 var fillColor = "#FFFFC2";
 var wireColor = "#009600";
 var fieldColor = "#006464";
@@ -7011,14 +7069,14 @@ var labelColor = "#0F0F0F";
 var pageColor = "#F5F4EF";
 function drawPoint(point) {
   const { name, kind, value } = point;
-  if (name === "GND") return `<path d="M0 0v8.67h8.67L0 17.33L-8.67 8.67H0" stroke="${symbolColor}"/>`;
+  if (name === "GND") return `<path d="M0 0v8.67h8.67L0 17.33L-8.67 8.67H0" stroke="${symbolColor2}"/>`;
   const backdrop = kind === "V" || kind === "I" ? `<ellipse rx="17.33" ry="17.33" fill="${fillColor}" stroke="none"/>` : kind === "E" ? `<path d="M0 -17.33L17.33 0 0 17.33 -17.33 0Z" fill="${fillColor}" stroke="none"/>` : kind === "OPAMP" ? `<path d="M-34.67 -34.67L34.67 0L-34.67 34.67Z" fill="${fillColor}" stroke="none"/>` : "";
-  const shape = `<g stroke="${symbolColor}" color="${symbolColor}" fill="none" data-name="${escapeXml(name)}"><g data-kind="${kind}" transform="rotate(${point.angle ?? 90})">${backdrop}${symbols[kind]}</g></g>`;
-  const defaultX = kind === "V" || kind === "I" ? 23 : kind === "C" ? 19 : kind === "L" ? 12 : kind === "D" ? 15 : 15;
+  const shape = `<g stroke="${symbolColor2}" color="${symbolColor2}" fill="none" data-name="${escapeXml(name)}"><g data-kind="${kind}" transform="rotate(${point.angle ?? 90})">${backdrop}${symbols2[kind]}</g></g>`;
+  const defaultX = kind === "V" || kind === "I" || kind === "F" ? 23 : kind === "C" ? 19 : kind === "L" ? 12 : kind === "D" ? 15 : 15;
   const labelX = point.labelX ?? defaultX;
   const labelY = point.labelY ?? -4;
   const labelAnchor = point.labelAnchor ?? "start";
-  const labelText = point.showReference ? `${name} ${value}` : value;
+  const labelText = kind === "OPAMP" ? value : `${name} ${value}`;
   const label = `<tspan x="${labelX}" y="${labelY}" font-weight="600">${escapeXml(labelText)}</tspan>`;
   return `${shape}<text fill="${fieldColor}" stroke="none" text-anchor="${labelAnchor}">${label}</text>`;
 }
@@ -7026,10 +7084,12 @@ function drawSpice({ layout }) {
   const paths = layout.wires.map(([x1, y1, x2, y2]) => `M${x1} ${y1}L${x2} ${y2}`).join("");
   const groups = layout.components.map(({ cx, cy, ...point }) => `<g transform="translate(${cx} ${cy})">${drawPoint(point)}</g>`);
   const ground = layout.ground ? `<g transform="translate(${layout.ground.x} ${layout.ground.y})">${drawPoint({ name: "GND" })}</g>` : "";
+  const port = layout.referencePort;
+  const terminal = port ? `<circle cx="${port.x}" cy="${port.y}" r="4" fill="${pageColor}"/>` : "";
   const dots = layout.dots.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="3" fill="${wireColor}" stroke="none"/>`).join("");
   const labels = layout.labels.map(({ text: text2, x, y, anchor }) => `<text x="${x}" y="${y}" text-anchor="${anchor}" fill="${labelColor}" stroke="none" font-weight="600">${escapeXml(text2)}</text>`).join("");
   const captions = (layout.captions ?? []).map(({ text: text2, x, y, anchor }) => `<text x="${x}" y="${y}" text-anchor="${anchor}" fill="${labelColor}" stroke="none" font-size="17" font-weight="700">${escapeXml(text2)}</text>`).join("");
-  return { width: layout.width, height: layout.height, body: `<path d="${paths}"/>${ground}${groups.join("")}${dots}${labels}${captions}` };
+  return { width: layout.width, height: layout.height, body: `<path d="${paths}"/>${ground}${terminal}${groups.join("")}${dots}${labels}${captions}` };
 }
 function renderCircuit(source, options) {
   const diagram = parseSpice(source, options);

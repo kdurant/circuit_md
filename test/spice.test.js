@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import MarkdownIt from 'markdown-it';
 import installCircuit, { buildNetlist, parseCircuit, renderCircuit } from '../src/index.js';
+import { escapeXml } from '../src/renderer.js';
 
 const example = `.title KiCad schematic
 .op
@@ -110,8 +111,78 @@ C1 out 0 100n
 test('SPICE 语法错误和不支持的结构给出带行号的提示', () => {
     assert.throws(() => renderCircuit('R1 a b 1k'), /第 1 行.*接地节点/);
     assert.throws(() => renderCircuit('V1 in 0 5\nK1 c b e model'), /第 2 行.*暂不支持.*K1/);
-    assert.throws(() => renderCircuit('V1 in 0 5\n.subckt foo a b\n.ends'), /第 2 行.*暂不支持.*subckt/);
+    assert.throws(() => renderCircuit('V1 in 0 5\n.subckt foo a b\n.ends'), /第 2 行.*暂不支持.*混合/);
     assert.throws(() => renderCircuit('.op\n.end'), /SPICE 网表中没有可绘制的元件/);
+});
+
+test('F 源通过电压源位号读取控制电流，按输出端顺序绘制箭头', () => {
+    const source = `I1 0 v1 DC 20
+R1 v1 0 1
+R2 v1 nx 0.5
+VS1 nx 0 DC 0
+F1 v2 v1 vs1 4
+R3 v2 0 0.2
+I2 v2 0 DC 7
+.control
+    op
+    let ix = i(vs1)
+    print v(v1) v(v2) ix
+    quit
+.endc`;
+    const { layout, netlist } = parseCircuit(source);
+    assert.equal(layout.components.length, 7);
+    assert.equal(layout.components.find(component => component.name === 'F1').angle, 180);
+    assert.deepEqual(netlist.components.find(component => component.name === 'F1'), {
+        name: 'F1', kind: 'F', value: '4 × I(VS1)', controlSource: 'VS1',
+        pins: [{ name: '1', net: 'v2' }, { name: '2', net: 'v1' }]
+    });
+    const svg = renderCircuit(source);
+    const [, fSymbol] = /data-kind="F" transform="rotate\(180\)">([^]*?)<\/g>/.exec(svg) ?? [];
+    assert.ok(fSymbol);
+    assert.match(fSymbol, /fill="none" stroke="#840000"/);
+    assert.match(fSymbol, /fill="#840000" stroke="none"/);
+    assert.doesNotMatch(fSymbol, /#FFFFC2/);
+    assert.match(svg, />F1 4 × I\(VS1\)<\/tspan>/);
+    assert.match(renderCircuit('F1 out 0 VS1 2\nVS1 in 0 0\nR1 in out 1k'), /data-kind="F" transform="rotate\(90\)"/);
+    assert.throws(() => parseCircuit(source.replace('vs1 4', 'R1 4')), /第 5 行.*控制支路 R1.*独立电压源/);
+});
+
+test('独立 .subckt 渲染内部器件，VSS 以普通端口接到底部母线', () => {
+    const source = `.subckt dut VSS Vop Von
+C Von VSS 10p
+L Von VSS 100n
+R net0 Von 1k
+R1 net0 Vop 1k
+R2 Vop vss 1k
+R3 Von VSS 1k
+Vi net0 VSS DC 0 ac=1
+.ends dut`;
+    const diagram = parseCircuit(source);
+    assert.deepEqual(diagram.subcircuit, { name: 'dut', ports: ['VSS', 'Vop', 'Von'] });
+    assert.deepEqual(diagram.layout.components.map(component => component.name).sort(), ['C', 'L', 'R', 'R1', 'R2', 'R3', 'Vi']);
+    assert.equal(diagram.layout.ground, undefined);
+    const { name, x, y } = diagram.layout.referencePort;
+    assert.equal(name, 'VSS');
+    assert.ok(diagram.layout.wires.some(([x1, y1, x2, y2]) => x1 === x && x2 === x && y1 < y && y2 === y));
+    const svg = renderCircuit(source);
+    assert.match(svg, /<title>dut<\/title>/);
+    for (const port of ['VSS', 'Vop', 'Von']) assert.ok(svg.includes(`>${port}</text>`));
+    assert.match(svg, />C 10 pF<\/tspan>/);
+    assert.ok(diagram.netlist.nets.find(net => net.name === 'VSS').pins.includes('R2.2'));
+    assert.ok(!diagram.netlist.nets.some(net => net.name === 'GND'));
+});
+
+test('子电路优先使用接地节点，并报告无效的定义边界', () => {
+    const source = '.subckt dut VSS out\nR1 VSS out 1k\nR2 out 0 1k\n.ends';
+    const { layout } = parseCircuit(source);
+    assert.ok(layout.ground);
+    assert.equal(layout.referencePort, undefined);
+    assert.ok(layout.labels.some(label => label.text === 'VSS'));
+    assert.equal(parseCircuit('.subckt dut return out\nR1 out return 1k\n.ends').layout.referencePort.name, 'return');
+    assert.throws(() => parseCircuit(source.replace('.ends', '.ends other')), /第 4 行.*应结束子电路 dut/);
+    assert.throws(() => parseCircuit(source.replace('.ends', '')), /第 1 行.*缺少 .ends/);
+    assert.throws(() => parseCircuit(`${source}\n${source}`), /第 5 行.*多个/);
+    assert.throws(() => parseCircuit('.subckt dut a b\nX1 a b child\n.ends'), /第 2 行.*不支持.*X1/);
 });
 
 test('元器件图符采用 KiCad 默认几何风格', () => {
@@ -135,13 +206,24 @@ test('verify.md 中的 SPICE 电路全部可以正常渲染', () => {
         const svg = renderCircuit(block);
         assert.match(svg, /<svg xmlns=/);
         assert.ok(svg.includes('data-kind='));
+        const labels = [...svg.matchAll(/<tspan\b[^>]*>([^<]*)<\/tspan>/g)].map(match => match[1]);
+        const { layout } = parseCircuit(block);
+        assert.deepEqual(labels, layout.components.map(({ name, kind, value }) =>
+            escapeXml(kind === 'OPAMP' ? value : `${name} ${value}`)));
     }
+    const rlc = renderCircuit(blocks.find(block => block.includes('# Series RLC resonance')));
+    assert.match(rlc, />V1 1 V<\/tspan>/);
+    assert.match(rlc, />L1 10 mH<\/tspan>/);
+    assert.match(rlc, />C1 100 nF<\/tspan>/);
+    assert.match(rlc, />R1 100 Ω<\/tspan>/);
     const bridge = parseCircuit(blocks[6]);
     assert.equal(bridge.layout.components.filter(c => c.kind === 'D').length, 4);
     const bjt = parseCircuit(blocks[7]);
     assert.equal(bjt.layout.components.find(c => c.name === 'Q1').kind, 'NPN');
+    assert.equal(bjt.layout.labels.filter(label => label.text === 'vcc').length, 1);
     const mos = parseCircuit(blocks[8]);
     assert.equal(mos.layout.components.find(c => c.name === 'M1').kind, 'NMOS');
+    assert.equal(mos.layout.labels.filter(label => label.text === 'vdd').length, 1);
     const controlled = parseCircuit(blocks[9]);
     assert.equal(parseCircuit(blocks[5]).comments[0], 'RC low pass filter');
     assert.equal(parseCircuit(blocks[5]).layout.captions[0].text, 'RC low pass filter');

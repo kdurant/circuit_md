@@ -3,7 +3,7 @@ function fail(line, message) {
     throw new SyntaxError(`第 ${line} 行：${message}`);
 }
 
-const twoPinKinds = new Set(['R', 'C', 'L', 'D', 'V', 'I']);
+const twoPinKinds = new Set(['R', 'C', 'L', 'D', 'V', 'I', 'F']);
 const transistorKinds = new Set(['NPN', 'PNP', 'NMOS', 'PMOS']);
 
 function textWidth(text) {
@@ -15,7 +15,7 @@ function halfLength(kind) {
 }
 
 function labelGap(kind) {
-    return kind === 'V' || kind === 'I' ? 23
+    return kind === 'V' || kind === 'I' || kind === 'F' ? 23
         : kind === 'C' ? 19 : kind === 'L' ? 12 : kind === 'D' ? 15 : transistorKinds.has(kind) ? 32 : kind === 'E' ? 24 : 15;
 }
 
@@ -45,21 +45,25 @@ function createCanvas() {
             point.labelAnchor = 'start';
         }
         components.push(point);
-        const lw = textWidth(point.showReference ? `${name} ${value}` : value);
         if (kind === 'OPAMP') {
             touch(x - 58, y - 44); touch(x + 60, y + 44);
         } else if (transistorKinds.has(kind)) {
-            touch(x - 42, y - 42); touch(x + 44 + lw + 8, y + 42);
+            touch(x - 42, y - 42); touch(x + 44, y + 42);
         } else if (kind === 'E') {
-            touch(x - 58, y - 40); touch(x + 42 + lw + 8, y + 40);
+            touch(x - 58, y - 40); touch(x + 42, y + 40);
         } else if (point.horizontalLabel || (Math.abs(angle % 180) === 0)) {
-            const half = Math.max(halfLength(kind), point.showReference ? lw / 2 : 0);
+            const half = halfLength(kind);
             touch(x - half - 8, y - 42); touch(x + half + 8, y + 24);
-        } else if (point.showReference) {
-            touch(x - 24, y - 40); touch(x + point.labelX + lw + 8, y + 40);
         } else {
-            touch(x - 38, y - 40); touch(x + 30 + lw + 8, y + 40);
+            touch(x - 24, y - 40); touch(x + 24, y + 40);
         }
+        const labelWidth = textWidth(kind === 'OPAMP' ? value : `${name} ${value}`);
+        const labelX = x + point.labelX;
+        const labelY = y + point.labelY;
+        const labelLeft = labelX - (point.labelAnchor === 'middle' ? labelWidth / 2
+            : point.labelAnchor === 'end' ? labelWidth : 0);
+        touch(labelLeft, labelY - 16);
+        touch(labelLeft + labelWidth, labelY + 4);
         return point;
     }
     function segment(x1, y1, x2, y2) {
@@ -198,8 +202,7 @@ export function layoutLayeredNetwork(parsed, bottom) {
                 }
             }
             const pin1Left = comp.n1 === nodes[left];
-            const point = canvas.add(comp.name, comp.kind, comp.value, centerX, y, pin1Left ? 0 : 180,
-                { showReference: true });
+            const point = canvas.add(comp.name, comp.kind, comp.value, centerX, y, pin1Left ? 0 : 180);
             canvas.segment(xLeft, y, canvas.pin(point, pin1Left ? 1 : 2).x, y);
             canvas.segment(canvas.pin(point, pin1Left ? 2 : 1).x, y, xRight, y);
             track++;
@@ -213,8 +216,7 @@ export function layoutLayeredNetwork(parsed, bottom) {
         if (max > min) canvas.segment(min, nodeRowY, max, nodeRowY);
         for (const { comp, x } of columns) {
             const pin1Top = comp.n1 !== bottom;
-            const point = canvas.add(comp.name, comp.kind, comp.value, x, centerY, pin1Top ? 90 : 270,
-                { showReference: true });
+            const point = canvas.add(comp.name, comp.kind, comp.value, x, centerY, pin1Top ? 90 : 270);
             canvas.segment(x, nodeRowY, x, canvas.pin(point, pin1Top ? 1 : 2).y);
             canvas.segment(x, canvas.pin(point, pin1Top ? 2 : 1).y, x, groundY);
             if (x > minColumn && x < maxColumn) canvas.dot(x, groundY);
@@ -284,7 +286,7 @@ function layoutBridge(parsed, top, bottom) {
     diodePoint(d1, nodes.acp, nodes.output, -16, -16, 'end');
     diodePoint(d2, nodes.acn, nodes.output, 16, -16, 'start');
     diodePoint(d3, nodes.bottom, nodes.acp, -16, 20, 'end');
-    diodePoint(d4, nodes.bottom, nodes.acn, 16, 20, 'start');
+    diodePoint(d4, nodes.bottom, nodes.acn, 0, 20, 'start');
 
     // AC 电源走外侧回路：acp -> 左 -> V1 -> 下方 -> 右侧 -> acn。
     const v = canvas.add(source.name, 'V', source.value, 60, (nodes.acp.y + 450) / 2, 90);
@@ -335,7 +337,7 @@ function visibleName(name) {
     return !!name && name !== 'GND' && !/^\/?Net-[-_(]/.test(name) && !/^\/?Net-_/.test(name) && !name.startsWith('_');
 }
 
-function layoutTransistor(parsed, top, bottom) {
+function layoutTransistor(parsed, bottom) {
     const { components } = parsed;
     const active = requireComponent(components[0].line, components.find(c => transistorKinds.has(c.kind)), '三极管或 MOS 器件');
     const isBJT = active.type === 'Q';
@@ -442,9 +444,11 @@ function layoutTransistor(parsed, top, bottom) {
     }
     const groundX = 365;
     canvas.dot(groundX, groundY);
-    if (visibleName(top)) canvas.node(top, supplyTop.x, railY);
+    canvas.node(supplyNode, supplyTop.x, railY, { labelOffsetY: -12, dot: false });
     if (visibleName(inputNode)) canvas.node(inputNode, inputTop.x, baseY);
-    return canvas.finish({ ground: { x: groundX, y: groundY }, top: { x: supplyTop.x, y: railY }, bottomSpan: [supplyBottom.x, outX], topSpan: [supplyTop.x, supplyTop.x] });
+    const block = canvas.finish({ ground: { x: groundX, y: groundY }, top: { x: supplyTop.x, y: railY }, bottomSpan: [supplyBottom.x, outX], topSpan: [supplyTop.x, supplyTop.x] });
+    block.hideTopLabel = true;
+    return block;
 }
 
 function sourceAngle(source, positiveNode) {
@@ -633,8 +637,10 @@ function centerLabel(canvas, name, x, y) {
 }
 
 export function layoutAdvanced(parsed, top, bottom) {
+    const currentControlledSource = parsed.components.find(component => component.kind === 'F');
+    if (currentControlledSource) fail(currentControlledSource.line, '含流控电流源 F 的电路目前仅支持单层或串并联布局');
     const kinds = new Set(parsed.components.map(c => c.kind));
-    if ([...kinds].some(kind => transistorKinds.has(kind))) return layoutTransistor(parsed, top, bottom);
+    if ([...kinds].some(kind => transistorKinds.has(kind))) return layoutTransistor(parsed, bottom);
     if (kinds.has('E')) return layoutControlled(parsed, top, bottom);
     return layoutBridge(parsed, top, bottom);
 }

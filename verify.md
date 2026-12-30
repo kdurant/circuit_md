@@ -231,3 +231,33 @@ RL out 0 10k
 ```
 
 
+
+```spice
+
+* Given the circuit in Fig. 3.53, calculate the currents
+* i1 through i4.
+
+* Circuit netlist
+IS1 0  v1 DC 6
+R1  v1 0  20
+R2  v1 0  10
+IS2 v2 v1 DC 3
+R3  v2 0  40
+R4  v2 0  40
+IS3 0  v2 DC 2
+
+* Simulation
+.control
+    op
+
+    let i1 = @r1[i]
+    let i2 = @r2[i]
+    let i3 = @r3[i]
+    let i4 = @r4[i]
+
+    print v(v1) v(v2)
+    print i1 i2 i3 i4
+.endc
+
+.end
+```

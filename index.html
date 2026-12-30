@@ -45,7 +45,7 @@
         <h1><svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true"><path d="M4 20h6l4-8 6 16 6-16 4 8h6" stroke="white" fill="none" stroke-width="2.5" stroke-linejoin="round"/></svg>Circuit MD</h1>
         <nav>
             <select id="examples" aria-label="示例电路"></select>
-            <button id="download">下载 SVG</button>
+            <button id="download" disabled>下载 SVG</button>
         </nav>
     </header>
     <article>
@@ -71,12 +71,29 @@
     <div id="catalog"></div>
 </main>
 <script src="./node_modules/markdown-it/dist/markdown-it.min.js"></script>
+<!-- 使用同一版本的预览模块，避免浏览器混用新解析器和旧图符。 -->
+<script type="importmap">
+{
+    "imports": {
+        "./src/index.js": "./src/index.js?v=2",
+        "./src/renderer.js": "./src/renderer.js?v=2",
+        "./src/spice.js": "./src/spice.js?v=2",
+        "./src/advanced.js": "./src/advanced.js?v=2",
+        "./src/symbols.js": "./src/symbols.js?v=2"
+    }
+}
+</script>
 <script type="module">
-    import installCircuit from './src/index.js';
-
-    const md = window.markdownit().use(installCircuit);
     const editor = document.querySelector('#editor');
     const preview = document.querySelector('#preview');
+    const md = await import('./src/index.js').then(({ default: installCircuit }) => {
+        if (typeof window.markdownit !== 'function') throw new Error('无法加载 Markdown 解析器');
+        return window.markdownit().use(installCircuit);
+    }).catch(error => {
+        preview.textContent = `预览初始化失败：${error.message}`;
+        preview.classList.add('circuit-error');
+        throw error;
+    });
     const download = document.querySelector('#download');
     const examples = document.querySelector('#examples');
     const sources = {
@@ -86,10 +103,11 @@
         '双级 RC 滤波器': 'V1 in 0 DC 5\nR1 in mid 1k\nC1 mid 0 100n\nR2 mid out 1k\nC2 out 0 100n\n.end',
         'RLC 串联回路': 'V1 in 0 DC 5\nR1 in a 100\nL1 a b 1m\nC1 b 0 1u\n.tran 1u 5m\n.end',
         '二极管整流': 'V1 in 0 5\nR1 in out 1k\nD1 out 0 1N4148\n.end',
-        '并联电阻': 'I1 in 0 DC 1m\nR1 in 0 1k\nR2 in 0 2k\nR3 in 0 4k\n.end'
+        '并联电阻': 'I1 in 0 DC 1m\nR1 in 0 1k\nR2 in 0 2k\nR3 in 0 4k\n.end',
+        '流控电流源': 'I1 0 v1 DC 20\nR1 v1 0 1\nR2 v1 nx 0.5\nVx nx 0 DC 0\nF1 v2 v1 Vx 4\nR3 v2 0 0.2\nI2 v2 0 DC 7\n.end'
     };
     const names = {
-        R: '电阻', C: '电容', L: '电感', D: '二极管', V: '电压源', I: '电流源'
+        R: '电阻', C: '电容', L: '电感', D: '二极管', V: '电压源', I: '电流源', F: '流控电流源'
     };
     const catalog = document.querySelector('#catalog');
     const cards = new Map();
@@ -109,7 +127,9 @@
             examples.add(new Option(`${title} · ${[...kinds].join(' / ')}`, title));
         }
         for (const [kind, name] of Object.entries(names)) {
-            const { title, symbol } = entries.get(kind);
+            const entry = entries.get(kind);
+            if (!entry) continue;
+            const { title, symbol } = entry;
             const card = document.createElement('button');
             card.title = title;
             const viewBox = '-30 -30 60 60';

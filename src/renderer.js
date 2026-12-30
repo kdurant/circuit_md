@@ -1,4 +1,4 @@
-import { symbols } from './symbols.js';
+import * as symbolLibrary from './symbols.js';
 import { parseSpice } from './spice.js';
 
 export function escapeXml(text) {
@@ -7,7 +7,8 @@ export function escapeXml(text) {
 }
 
 // KiCad 默认经典配色：暗红符号、浅黄器件底色、绿色导线与节点、青色参数、黑色标号。
-const symbolColor = '#840000';
+// 浏览器可能暂时保留尚未导出配色的旧版图符模块。
+const { symbols, symbolColor = '#840000' } = symbolLibrary;
 const fillColor = '#FFFFC2';
 const wireColor = '#009600';
 const fieldColor = '#006464';
@@ -22,12 +23,12 @@ function drawPoint(point) {
         : kind === 'E' ? `<path d="M0 -17.33L17.33 0 0 17.33 -17.33 0Z" fill="${fillColor}" stroke="none"/>`
         : kind === 'OPAMP' ? `<path d="M-34.67 -34.67L34.67 0L-34.67 34.67Z" fill="${fillColor}" stroke="none"/>` : '';
     const shape = `<g stroke="${symbolColor}" color="${symbolColor}" fill="none" data-name="${escapeXml(name)}"><g data-kind="${kind}" transform="rotate(${point.angle ?? 90})">${backdrop}${symbols[kind]}</g></g>`;
-    const defaultX = kind === 'V' || kind === 'I' ? 23
+    const defaultX = kind === 'V' || kind === 'I' || kind === 'F' ? 23
         : kind === 'C' ? 19 : kind === 'L' ? 12 : kind === 'D' ? 15 : 15;
     const labelX = point.labelX ?? defaultX;
     const labelY = point.labelY ?? -4;
     const labelAnchor = point.labelAnchor ?? 'start';
-    const labelText = point.showReference ? `${name} ${value}` : value;
+    const labelText = kind === 'OPAMP' ? value : `${name} ${value}`;
     const label = `<tspan x="${labelX}" y="${labelY}" font-weight="600">${escapeXml(labelText)}</tspan>`;
     return `${shape}<text fill="${fieldColor}" stroke="none" text-anchor="${labelAnchor}">${label}</text>`;
 }
@@ -39,12 +40,14 @@ function drawSpice({ layout }) {
     const ground = layout.ground
         ? `<g transform="translate(${layout.ground.x} ${layout.ground.y})">${drawPoint({ name: 'GND' })}</g>`
         : '';
+    const port = layout.referencePort;
+    const terminal = port ? `<circle cx="${port.x}" cy="${port.y}" r="4" fill="${pageColor}"/>` : '';
     const dots = layout.dots.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="3" fill="${wireColor}" stroke="none"/>`).join('');
     const labels = layout.labels.map(({ text, x, y, anchor }) =>
         `<text x="${x}" y="${y}" text-anchor="${anchor}" fill="${labelColor}" stroke="none" font-weight="600">${escapeXml(text)}</text>`).join('');
     const captions = (layout.captions ?? []).map(({ text, x, y, anchor }) =>
         `<text x="${x}" y="${y}" text-anchor="${anchor}" fill="${labelColor}" stroke="none" font-size="17" font-weight="700">${escapeXml(text)}</text>`).join('');
-    return { width: layout.width, height: layout.height, body: `<path d="${paths}"/>${ground}${groups.join('')}${dots}${labels}${captions}` };
+    return { width: layout.width, height: layout.height, body: `<path d="${paths}"/>${ground}${terminal}${groups.join('')}${dots}${labels}${captions}` };
 }
 
 export function renderCircuit(source, options) {
