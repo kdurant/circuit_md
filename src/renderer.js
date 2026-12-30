@@ -6,27 +6,29 @@ export function escapeXml(text) {
         .replaceAll('"', '&quot;').replaceAll("'", '&apos;');
 }
 
-const activeKinds = new Set(['V', 'I', 'NPN', 'PNP', 'NMOS', 'PMOS', 'E', 'OPAMP']);
-const passiveColor = '#0d8950';
-const activeColor = '#bc3038';
+// KiCad 默认经典配色：暗红符号、浅黄器件底色、绿色导线与节点、青色参数、黑色标号。
+const symbolColor = '#840000';
+const fillColor = '#FFFFC2';
+const wireColor = '#009600';
+const fieldColor = '#006464';
+const labelColor = '#0F0F0F';
+const pageColor = '#F5F4EF';
 
 function drawPoint(point) {
     const { name, kind, value } = point;
-    if (name === 'GND') return `<path d="M0 0v8.67h8.67L0 17.33L-8.67 8.67H0" stroke="${passiveColor}"/>`;
-    const active = activeKinds.has(kind);
-    const color = active ? activeColor : passiveColor;
+    if (name === 'GND') return `<path d="M0 0v8.67h8.67L0 17.33L-8.67 8.67H0" stroke="${symbolColor}"/>`;
     const backdrop = (kind === 'V' || kind === 'I')
-        ? '<ellipse rx="17.33" ry="17.33" fill="#ffeba6" stroke="none"/>'
-        : kind === 'E' ? '<path d="M0 -17.33L17.33 0 0 17.33 -17.33 0Z" fill="#ffeba6" stroke="none"/>'
-        : kind === 'OPAMP' ? '<path d="M-34.67 -34.67L34.67 0L-34.67 34.67Z" fill="#ffeba6" stroke="none"/>' : '';
-    const shape = `<g stroke="${color}" color="${color}" fill="none" data-name="${escapeXml(name)}"><g data-kind="${kind}" transform="rotate(${point.angle ?? 90})">${backdrop}${symbols[kind]}</g></g>`;
+        ? `<ellipse rx="17.33" ry="17.33" fill="${fillColor}" stroke="none"/>`
+        : kind === 'E' ? `<path d="M0 -17.33L17.33 0 0 17.33 -17.33 0Z" fill="${fillColor}" stroke="none"/>`
+        : kind === 'OPAMP' ? `<path d="M-34.67 -34.67L34.67 0L-34.67 34.67Z" fill="${fillColor}" stroke="none"/>` : '';
+    const shape = `<g stroke="${symbolColor}" color="${symbolColor}" fill="none" data-name="${escapeXml(name)}"><g data-kind="${kind}" transform="rotate(${point.angle ?? 90})">${backdrop}${symbols[kind]}</g></g>`;
     const defaultX = kind === 'V' || kind === 'I' ? 23
         : kind === 'C' ? 19 : kind === 'L' ? 12 : kind === 'D' ? 15 : 15;
     const labelX = point.labelX ?? defaultX;
     const labelY = point.labelY ?? -4;
     const labelAnchor = point.labelAnchor ?? 'start';
     const label = `<tspan x="${labelX}" y="${labelY}" font-weight="600">${escapeXml(value)}</tspan>`;
-    return `${shape}<text fill="#111" stroke="none" text-anchor="${labelAnchor}">${label}</text>`;
+    return `${shape}<text fill="${fieldColor}" stroke="none" text-anchor="${labelAnchor}">${label}</text>`;
 }
 
 function drawSpice({ layout }) {
@@ -36,9 +38,9 @@ function drawSpice({ layout }) {
     const ground = layout.ground
         ? `<g transform="translate(${layout.ground.x} ${layout.ground.y})">${drawPoint({ name: 'GND' })}</g>`
         : '';
-    const dots = layout.dots.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="3" fill="#235c8b" stroke="none"/>`).join('');
+    const dots = layout.dots.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="3" fill="${wireColor}" stroke="none"/>`).join('');
     const labels = layout.labels.map(({ text, x, y, anchor }) =>
-        `<text x="${x}" y="${y}" text-anchor="${anchor}" fill="#111" stroke="none" font-weight="600">${escapeXml(text)}</text>`).join('');
+        `<text x="${x}" y="${y}" text-anchor="${anchor}" fill="${labelColor}" stroke="none" font-weight="600">${escapeXml(text)}</text>`).join('');
     return { width: layout.width, height: layout.height, body: `<path d="${paths}"/>${ground}${groups.join('')}${dots}${labels}` };
 }
 
@@ -46,5 +48,6 @@ export function renderCircuit(source, options) {
     const diagram = parseSpice(source, options);
     const { width, height, body } = drawSpice(diagram);
     const title = diagram.title ? `<title>${escapeXml(diagram.title)}</title>` : '';
-    return `<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${escapeXml(source.trim())}" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" style="max-width:100%;height:auto" fill="none" stroke="#235c8b" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" font-family="'Times New Roman','Noto Serif CJK SC','Songti SC',serif" font-size="16">${title}${body}</svg>`;
+    const background = `<rect x="0" y="0" width="${width}" height="${height}" fill="${pageColor}" stroke="none"/>`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${escapeXml(source.trim())}" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" style="max-width:100%;height:auto" fill="none" stroke="${wireColor}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" font-family="'Noto Sans','DejaVu Sans',Arial,sans-serif" font-size="16">${title}${background}${body}</svg>`;
 }

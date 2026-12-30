@@ -116,10 +116,15 @@ test('SPICE 语法错误和不支持的结构给出带行号的提示', () => {
 
 test('元器件图符采用 KiCad 默认几何风格', () => {
     const svg = renderCircuit('V1 in 0 5\nR1 in a 1k\nC1 a b 1u\nL1 b c 1m\nD1 c 0 1N4148');
-    assert.match(svg, /<rect x="-17.33" y="-6.94" width="34.66" height="13.88"\/>/);
-    assert.match(svg, /stroke-width="3.6"/);
-    assert.match(svg, /<circle r="17.33"\/>/);
+    assert.match(svg, /<rect x="-17.333" y="-6.933" width="34.667" height="13.867"\/>/);
+    assert.match(svg, /stroke-width="4.2"/);
+    assert.match(svg, /<circle cx="0" cy="0" r="17.333"\/>/);
     assert.match(svg, /M0 0v8.67h8.67L0 17.33L-8.67 8.67H0/);
+    assert.match(svg, /stroke="#009600"/);
+    assert.match(svg, /stroke="#840000"/);
+    assert.match(svg, /fill="#FFFFC2"/);
+    assert.match(svg, /fill="#006464"/);
+    assert.match(svg, /fill="#F5F4EF"/);
 });
 
 test('verify.md 中的 SPICE 电路全部可以正常渲染', () => {

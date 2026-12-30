@@ -1,22 +1,15 @@
-// 图符按 KiCad 默认符号的几何比例绘制。双端元件以水平方向为基准，渲染时旋转为竖直方向。
-const resistor = '<path d="M-26 0H-17.33M26 0H17.33"/><rect x="-17.33" y="-6.94" width="34.66" height="13.88"/>';
-const capacitor = '<path d="M-26 0H-6.93M26 0H6.93"/><path d="M-5.2 -13.87V13.87M5.2 -13.87V13.87" stroke-width="3.6"/>';
-const inductor = '<path d="M-26 0H-17.33a4.33 4.33 0 0 1 8.67 0 4.33 4.33 0 0 1 8.67 0 4.33 4.33 0 0 1 8.67 0 4.33 4.33 0 0 1 8.67 0H26"/>';
-const diode = '<path d="M-26 0H-8.67M-8.67 -8.67V8.67L8.67 0ZM8.67 -8.67V8.67M8.67 0H26"/>';
-const source = '<circle r="17.33"/><path d="M-34.67 0H-17.33M17.33 0H34.67"/>';
-const transistorBody = '<path d="M-34.67 0H4.33M4.33 -13V13M4.33 -4.33L17.33 -17.33L17.33 -34.67M4.33 4.33L17.33 17.33L17.33 34.67" stroke-width="2.1"/><path d="M4.33 -13V13" stroke-width="3.6"/><circle cx="8.67" cy="0" r="19.24"/>';
-const nmosBody = '<path d="M-34.67 0H-17.33M-17.33 -13V13M-9 -13V-5M-9 -4V4M-9 5V13M17.33 -34.67V-9H-9M17.33 34.67V9H-9"/><path d="M-17.33 -13V13" stroke-width="3.4"/>';
+// 图符根据本机 KiCad 10.0.8 的符号库几何提取，按 52 / 7.62 的比例缩放到当前引脚间距。
 export const symbols = {
-    R: resistor,
-    C: capacitor,
-    L: inductor,
-    D: diode,
-    V: source + '<path d="M-13.75 0h8M-9.75 -4v8M9.75 -4v8"/>',
-    I: source + '<path d="M-10 0H10L4 -5m6 5L4 5"/>',
-    NPN: transistorBody + '<path d="M15.2 15.2L9.4 13.4L11.6 9.6Z" fill="currentColor"/>',
-    PNP: transistorBody + '<path d="M6.8 6.8L12.6 8.6L10.4 12.4Z" fill="currentColor"/>',
-    NMOS: nmosBody + '<path d="M-1 0L-6 -3V3Z" fill="currentColor"/>',
-    PMOS: nmosBody + '<path d="M-8 0L-3 -3V3Z" fill="currentColor"/>',
-    OPAMP: '<path d="M-52 -17.33H-34.67M-52 17.33H-34.67M34.67 0H52"/><path d="M-34.67 -34.67L34.67 0L-34.67 34.67Z"/><path d="M-27 -12H-19" stroke-width="1.8"/><path d="M-27 12H-19M-23 8V16" stroke-width="1.8"/>',
-    E: '<path d="M0 -34.67V-17.33M0 17.33V34.67M-34.67 -34.67V-17.33M-34.67 17.33V34.67"/><circle cx="-34.67" cy="0" r="17.33"/><path d="M0 -17.33L17.33 0 0 17.33 -17.33 0Z"/><text x="-34.67" y="4" text-anchor="middle" fill="currentColor" stroke="none" font-size="12" font-weight="600">V</text>'
+    R: '<path d="M-26 0H-17.333M26 0H17.333"/><rect x="-17.333" y="-6.933" width="34.667" height="13.867"/>',
+    C: '<path d="M-26 0H-6.933M26 0H6.933"/><path d="M-5.2 -13.867V13.867M5.2 -13.867V13.867" stroke-width="4.2"/>',
+    L: '<path d="M-26 0H-17.333a4.333 4.333 0 0 1 8.667 0a4.333 4.333 0 0 1 8.667 0a4.333 4.333 0 0 1 8.667 0a4.333 4.333 0 0 1 8.667 0H26"/>',
+    D: '<path d="M-26 0H-8.667M-8.667 -8.667V8.667L8.667 0ZM8.667 -8.667V8.667M8.667 0H26"/>',
+    V: '<path d="M-34.667 0H-17.333M17.333 0H34.667"/><path d="M-1.733 8.667L-1.733 -8.667"/><path d="M1.733 5.2L1.733 8.667"/><path d="M1.733 -1.733L1.733 1.733"/><path d="M1.733 -8.667L1.733 -5.2"/><circle cx="0" cy="0" r="17.333"/><text x="-13" y="0" text-anchor="middle" dominant-baseline="central" fill="currentColor" stroke="none" font-size="11" font-weight="600">+</text>',
+    I: '<path d="M-34.667 0H-17.333M17.333 0H34.667"/><path d="M-1.733 8.667L-1.733 -8.667"/><path d="M1.733 5.2L1.733 8.667"/><path d="M1.733 -1.733L1.733 1.733"/><path d="M1.733 -8.667L1.733 -5.2"/><path d="M-12.133 1.733L-8.667 0L-12.133 -1.733"/><path d="M-8.667 0L-15.6 0"/><circle cx="0" cy="0" r="17.333"/>',
+    NPN: '<path d="M-34.667 0H-17.333M17.333 -34.667V-17.333M17.333 17.333V34.667"/><path d="M-17.333 0L4.333 0"/><path d="M4.333 -13L4.333 13" stroke-width="4.2"/><path d="M4.333 -4.333L17.333 -17.333"/><path d="M4.333 4.333L17.333 17.333"/><circle cx="8.667" cy="0" r="19.24"/><path d="M8.667 12.133L12.133 8.667L15.6 15.6L8.667 12.133Z" fill="currentColor"/>',
+    PNP: '<path d="M-34.667 0H-17.333M17.333 -34.667V-17.333M17.333 17.333V34.667"/><path d="M-17.333 0L4.333 0"/><path d="M4.333 -13L4.333 13" stroke-width="4.2"/><path d="M4.333 -4.333L17.333 -17.333"/><path d="M4.333 4.333L17.333 17.333"/><circle cx="8.667" cy="0" r="19.24"/><path d="M15.6 12.133L12.133 15.6L8.667 8.667L15.6 12.133Z" fill="currentColor"/>',
+    NMOS: '<path d="M-34.667 0H-17.333M17.333 -34.667V-17.333M17.333 17.333V34.667"/><path d="M1.733 -13L1.733 13"/><path d="M1.733 0L-17.333 0"/><path d="M5.2 -15.6L5.2 -8.667"/><path d="M5.2 -3.467L5.2 3.467"/><path d="M5.2 8.667L5.2 15.6"/><path d="M5.2 12.133L22.533 12.133L22.533 -12.133L5.2 -12.133"/><path d="M6.933 0L13.867 -2.6L13.867 2.6L6.933 0Z" fill="currentColor"/><circle cx="11.267" cy="0" r="19.067"/><path d="M17.333 -17.333L17.333 -12.133"/><circle cx="17.333" cy="-12.133" r="1.733" fill="currentColor"/><circle cx="17.333" cy="12.133" r="1.733" fill="currentColor"/><path d="M17.333 17.333L17.333 0L5.2 0"/><path d="M19.933 -2.6L25.133 -2.6"/><path d="M22.533 -2.6L19.933 1.733L25.133 1.733L22.533 -2.6"/>',
+    PMOS: '<path d="M-34.667 0H-17.333M17.333 -34.667V-17.333M17.333 17.333V34.667"/><path d="M1.733 -13L1.733 13"/><path d="M1.733 0L-17.333 0"/><path d="M5.2 -15.6L5.2 -8.667"/><path d="M5.2 -12.133L22.533 -12.133L22.533 12.133L5.2 12.133"/><path d="M5.2 -3.467L5.2 3.467"/><path d="M5.2 8.667L5.2 15.6"/><circle cx="11.267" cy="0" r="19.067"/><path d="M15.6 0L8.667 -2.6L8.667 2.6L15.6 0Z" fill="currentColor"/><path d="M17.333 -17.333L17.333 -12.133"/><circle cx="17.333" cy="-12.133" r="1.733" fill="currentColor"/><circle cx="17.333" cy="12.133" r="1.733" fill="currentColor"/><path d="M17.333 17.333L17.333 0L5.2 0"/><path d="M19.933 2.6L25.133 2.6"/><path d="M22.533 2.6L19.933 -1.733L25.133 -1.733L22.533 2.6"/>',
+    OPAMP: '<path d="M-52 -17.333H-34.667M-52 17.333H-34.667M34.667 0H52"/><path d="M34.667 0L-34.667 -34.667L-34.667 34.667Z"/><path d="M-26 -17.333H-17.333" stroke-width="1.8"/><path d="M-26 17.333H-17.333M-21.667 13V21.667" stroke-width="1.8"/>',
+    E: '<path d="M0 -34.667V-17.333M0 17.333V34.667M-34.667 -34.667V-17.333M-34.667 17.333V34.667"/><path d="M0 -13.867L0 -6.933"/><circle cx="-34.667" cy="0" r="17.333"/><path d="M-32.933 -26L-29.467 -26"/><path d="M-32.933 26L-29.467 26"/><path d="M-31.2 -27.733L-31.2 -24.267"/><path d="M0 -17.333L-17.333 0L0 17.333L17.333 0L0 -17.333"/><path d="M3.467 -10.4L-3.467 -10.4"/><path d="M3.467 10.4L-3.467 10.4"/><text x="-34.667" y="0" text-anchor="middle" dominant-baseline="central" fill="currentColor" stroke="none" font-size="11" font-weight="600">V</text>',
 };
