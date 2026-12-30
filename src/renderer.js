@@ -41,7 +41,9 @@ function drawSpice({ layout }) {
     const dots = layout.dots.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="3" fill="${wireColor}" stroke="none"/>`).join('');
     const labels = layout.labels.map(({ text, x, y, anchor }) =>
         `<text x="${x}" y="${y}" text-anchor="${anchor}" fill="${labelColor}" stroke="none" font-weight="600">${escapeXml(text)}</text>`).join('');
-    return { width: layout.width, height: layout.height, body: `<path d="${paths}"/>${ground}${groups.join('')}${dots}${labels}` };
+    const captions = (layout.captions ?? []).map(({ text, x, y, anchor }) =>
+        `<text x="${x}" y="${y}" text-anchor="${anchor}" fill="${labelColor}" stroke="none" font-size="17" font-weight="700">${escapeXml(text)}</text>`).join('');
+    return { width: layout.width, height: layout.height, body: `<path d="${paths}"/>${ground}${groups.join('')}${dots}${labels}${captions}` };
 }
 
 export function renderCircuit(source, options) {

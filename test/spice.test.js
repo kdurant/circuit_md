@@ -81,7 +81,7 @@ D1 out 0 1N4148`;
     const diagram = parseCircuit(ladder);
     assert.equal(diagram.mode, 'spice');
     assert.equal(diagram.layout.components.length, 6);
-    assert.deepEqual(diagram.layout.components.map(c => c.value), ['5 V', '1 kΩ', '1 kΩ', '100 nF', '1 mH', '1N4148']);
+    assert.deepEqual(diagram.layout.components.map(c => c.value).sort(), ['5 V', '1 kΩ', '1 kΩ', '100 nF', '1 mH', '1N4148'].sort());
     const svg = renderCircuit(ladder);
     assert.equal(svg.match(/data-kind="R"/g).length, 2);
     assert.match(svg, /100 nF/);
@@ -103,7 +103,7 @@ C1 out 0 100n
 .end`;
     const diagram = parseCircuit(source);
     assert.equal(diagram.title, '带控制块');
-    assert.deepEqual(diagram.layout.components.map(c => c.name), ['V1', 'R1', 'C1']);
+    assert.deepEqual(diagram.layout.components.map(c => c.name).sort(), ['V1', 'R1', 'C1'].sort());
     assert.match(renderCircuit(source), /data-kind="C"/);
 });
 
@@ -143,6 +143,45 @@ test('verify.md 中的 SPICE 电路全部可以正常渲染', () => {
     const mos = parseCircuit(blocks[8]);
     assert.equal(mos.layout.components.find(c => c.name === 'M1').kind, 'NMOS');
     const controlled = parseCircuit(blocks[9]);
+    assert.equal(parseCircuit(blocks[5]).comments[0], 'RC low pass filter');
+    assert.equal(parseCircuit(blocks[5]).layout.captions[0].text, 'RC low pass filter');
+    assert.match(renderCircuit(blocks[5]), />RC low pass filter<\/text>/);
     assert.deepEqual(controlled.layout.components.filter(c => c.kind === 'OPAMP').map(c => c.name), ['OPAMP']);
     assert.deepEqual(buildNetlist(blocks[9]).components.map(c => c.name), ['V1', 'RIN', 'RF', 'E1', 'RP', 'CP', 'E2', 'RL']);
+});
+
+test('平坦二端网络按 BFS 层级布局：同层水平支路在上，竖直支路落地', () => {
+    const source = `* 3.2 For the circuit in Fig. 3.51, obtain v1 and v2.
+
+* Resistors
+R1  V1  0   10
+R2  V1  0   5
+R3  V2  0   4
+R4  V1  V2  2
+
+* Independent Current Sources
+* 6 A source: arrow points from V1 to V2
+I1  V1  V2  DC 6
+
+* 3 A source: arrow points upward from ground (0) to V2
+I2  0   V2  DC 3
+
+.OP
+.END`;
+    const { layout, comments } = parseCircuit(source);
+    assert.deepEqual(comments, ['3.2 For the circuit in Fig. 3.51, obtain v1 and v2.']);
+    assert.deepEqual(layout.captions.map(c => c.text), ['3.2 For the circuit in Fig. 3.51, obtain v1 and v2.']);
+    const comp = name => layout.components.find(c => c.name === name);
+    const columns = ['R1', 'R2', 'R3', 'I2'].map(name => comp(name));
+    assert.ok(columns.every(c => c.angle % 180 === 90));
+    assert.ok(columns[0].cx < columns[1].cx && columns[1].cx < columns[2].cx && columns[2].cx < columns[3].cx);
+    assert.equal(new Set(columns.map(c => c.cy)).size, 1);
+    assert.equal(comp('R4').angle, 0);
+    assert.equal(comp('I1').angle, 0);
+    assert.ok(comp('R4').cy < comp('I1').cy && comp('I1').cy < comp('R1').cy);
+    assert.equal(comp('I2').angle, 270);
+    assert.deepEqual(layout.labels.map(l => l.text), ['V1', 'V2']);
+    assert.ok(layout.ground);
+    assert.match(renderCircuit(source), />3\.2 For the circuit in Fig\. 3\.51, obtain v1 and v2\.<\/text>/);
+    assert.doesNotMatch(renderCircuit(source), />Resistors<\/text>/);
 });

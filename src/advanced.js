@@ -14,6 +14,11 @@ function halfLength(kind) {
     return kind === 'V' || kind === 'I' ? 34.67 : 26;
 }
 
+function labelGap(kind) {
+    return kind === 'V' || kind === 'I' ? 23
+        : kind === 'C' ? 19 : kind === 'L' ? 12 : kind === 'D' ? 15 : transistorKinds.has(kind) ? 32 : kind === 'E' ? 24 : 15;
+}
+
 function rotate(x, y, degrees) {
     const rad = degrees * Math.PI / 180;
     return [x * Math.cos(rad) - y * Math.sin(rad), x * Math.sin(rad) + y * Math.cos(rad)];
@@ -35,8 +40,7 @@ function createCanvas() {
             point.labelY = -20;
             point.labelAnchor = 'middle';
         } else if (options.labelX === undefined) {
-            point.labelX = transistorKinds.has(kind) ? 32
-                : kind === 'E' ? 24 : kind === 'V' || kind === 'I' ? 23 : kind === 'C' ? 19 : kind === 'L' ? 12 : 15;
+            point.labelX = labelGap(kind);
             point.labelY = -4;
             point.labelAnchor = 'start';
         }
@@ -123,6 +127,113 @@ function byNodes(components, predicate) {
 function requireComponent(line, component, description) {
     if (!component) fail(line, `无法识别电路结构：缺少${description}`);
     return component;
+}
+
+export function layoutLayeredNetwork(parsed, levels, topNode, bottom) {
+    const { components, nodeOrder } = parsed;
+    const nodes = nodeOrder.filter(node => node !== bottom);
+    const nodeIndex = new Map(nodes.map((node, index) => [node, index]));
+    const vertical = components.filter(comp => (comp.n1 === bottom) !== (comp.n2 === bottom));
+    const horizontal = components.filter(comp => comp.n1 !== bottom && comp.n2 !== bottom);
+    const nodeOf = comp => comp.n1 === bottom ? comp.n2 : comp.n1;
+    // 竖直支路按上方节点顺序、再按网表顺序从左到右分配列。
+    vertical.sort((a, b) => nodeIndex.get(nodeOf(a)) - nodeIndex.get(nodeOf(b)) || a.order - b.order);
+    const columnGap = 150;
+    vertical.forEach((comp, index) => { comp.layeredX = index * columnGap; });
+    const columnsByNode = new Map(nodes.map(node => [node, []]));
+    for (const comp of vertical) columnsByNode.get(nodeOf(comp)).push(comp.layeredX);
+    const anchors = new Map();
+    for (const node of nodes) {
+        const cols = columnsByNode.get(node);
+        if (!cols.length) fail(components[0].line, `节点 ${node} 没有通向地的支路，无法按分层规则布局`);
+        anchors.set(node, (Math.min(...cols) + Math.max(...cols)) / 2);
+    }
+    const canvas = createCanvas();
+    const nodeRowY = 260, groundY = 460;
+    // 同一层的水平支路按节点对、再按网表顺序从外层到内层排列。
+    horizontal.sort((a, b) => {
+        const keyA = Math.min(nodeIndex.get(a.n1), nodeIndex.get(a.n2));
+        const keyB = Math.min(nodeIndex.get(b.n1), nodeIndex.get(b.n2));
+        return keyA - keyB || a.order - b.order;
+    });
+    const tracks = horizontal.map((comp, index) => {
+        let leftNode = comp.n1, rightNode = comp.n2;
+        let xLeft = anchors.get(leftNode), xRight = anchors.get(rightNode);
+        if (xLeft > xRight) {
+            [leftNode, rightNode] = [rightNode, leftNode];
+            [xLeft, xRight] = [xRight, xLeft];
+        }
+        const y = nodeRowY - 58 - (horizontal.length - 1 - index) * 72;
+        return { comp, leftNode, rightNode, xLeft, xRight, y };
+    });
+    const topmostTrack = new Map();
+    for (const track of tracks) {
+        for (const node of [track.leftNode, track.rightNode]) {
+            if (!topmostTrack.has(node) || track.y < topmostTrack.get(node)) topmostTrack.set(node, track.y);
+        }
+    }
+
+    // 每个节点的水平母线与竖直支路。
+    const allColumns = vertical.map(comp => comp.layeredX);
+    const minColumn = Math.min(...allColumns), maxColumn = Math.max(...allColumns);
+    for (const node of nodes) {
+        const cols = columnsByNode.get(node);
+        const min = Math.min(...cols), max = Math.max(...cols);
+        if (max > min) canvas.segment(min, nodeRowY, max, nodeRowY);
+        for (const x of cols) if (x > min && x < max) canvas.dot(x, nodeRowY);
+        const anchor = anchors.get(node);
+        if (topmostTrack.has(node)) {
+            canvas.segment(anchor, nodeRowY, anchor, topmostTrack.get(node));
+            if (max > min) canvas.dot(anchor, nodeRowY);
+        }
+    }
+    for (const comp of vertical) {
+        const node = nodeOf(comp);
+        const x = comp.layeredX;
+        const anchor = anchors.get(node);
+        const centerY = (nodeRowY + groundY) / 2;
+        const angle = comp.n1 === node ? 90 : 270;
+        const options = x < anchor - 0.01
+            ? { labelX: -labelGap(comp.kind), labelY: -4, labelAnchor: 'end' }
+            : {};
+        const point = canvas.add(comp.name, comp.kind, comp.value, x, centerY, angle, options);
+        const p1 = canvas.pin(point, '1'), p2 = canvas.pin(point, '2');
+        const topPin = comp.n1 === node ? p1 : p2;
+        const bottomPin = comp.n1 === node ? p2 : p1;
+        canvas.segment(x, nodeRowY, x, topPin.y);
+        canvas.segment(x, bottomPin.y, x, groundY);
+    }
+
+    // 同一层的水平支路及其两条竖直连接引线。
+    for (const { comp, leftNode, xLeft, xRight, y } of tracks) {
+        const centerX = (xLeft + xRight) / 2;
+        const angle = comp.n1 === leftNode ? 0 : 180;
+        const point = canvas.add(comp.name, comp.kind, comp.value, centerX, y, angle);
+        const p1 = canvas.pin(point, '1'), p2 = canvas.pin(point, '2');
+        const leftPin = comp.n1 === leftNode ? p1 : p2;
+        const rightPin = comp.n1 === leftNode ? p2 : p1;
+        canvas.segment(xLeft, y, leftPin.x, y);
+        canvas.segment(rightPin.x, y, xRight, y);
+        for (const node of [leftNode, comp.n1 === leftNode ? comp.n2 : comp.n1]) {
+            const topY = topmostTrack.get(node);
+            if (y > topY + 0.01) canvas.dot(anchors.get(node), y);
+        }
+    }
+
+    // 地母线、连接点与地符号位置。
+    canvas.segment(minColumn, groundY, maxColumn, groundY);
+    for (const x of allColumns) if (x > minColumn && x < maxColumn) canvas.dot(x, groundY);
+    for (const node of nodes) {
+        if (node !== topNode && visibleName(node)) canvas.node(node, anchors.get(node), nodeRowY);
+    }
+    const groundX = (minColumn + maxColumn) / 2;
+    const topAnchor = anchors.get(topNode);
+    return canvas.finish({
+        ground: { x: groundX, y: groundY },
+        top: { x: topAnchor + 8, y: nodeRowY + 4 },
+        bottomSpan: [minColumn, maxColumn],
+        topSpan: [topAnchor, topAnchor]
+    });
 }
 
 function layoutBridge(parsed, top, bottom) {

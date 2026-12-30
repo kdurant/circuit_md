@@ -1,4 +1,4 @@
-import { layoutAdvanced } from './advanced.js';
+import { layoutAdvanced, layoutLayeredNetwork } from './advanced.js';
 
 function fail(line, message) {
     throw new SyntaxError(`第 ${line} 行：${message}`);
@@ -60,16 +60,45 @@ function preprocess(source) {
     const result = [];
     for (const [index, raw] of source.split(/\r?\n/).entries()) {
         const line = index + 1;
+        const trimmed = raw.trim();
+        if (trimmed.startsWith('*') || trimmed.startsWith('#')) {
+            const comment = trimmed.replace(/^[*#]+\s*/, '').trim();
+            if (comment) result.push({ comment, line });
+            continue;
+        }
         const text = raw.replace(/;.*$/, '').trim();
-        if (!text || text.startsWith('*') || text.startsWith('#')) continue;
+        if (!text) continue;
         if (text.startsWith('+')) {
-            if (!result.length) fail(line, 'SPICE 续行前没有内容');
-            result.at(-1).text += ` ${text.slice(1).trim()}`;
+            const previous = [...result].reverse().find(item => !item.comment);
+            if (!previous) fail(line, 'SPICE 续行前没有内容');
+            previous.text += ` ${text.slice(1).trim()}`;
             continue;
         }
         result.push({ text, line });
     }
     return result;
+}
+
+function leadingCaption(source) {
+    const comments = [];
+    let started = false;
+    for (const raw of source.split(/\r?\n/)) {
+        const text = raw.trim();
+        if (!text) {
+            if (started) break;
+            continue;
+        }
+        if (text.startsWith('*') || text.startsWith('#')) {
+            const comment = text.replace(/^[*#]+\s*/, '').trim();
+            if (comment) {
+                comments.push(comment);
+                started = true;
+            }
+            continue;
+        }
+        break;
+    }
+    return comments;
 }
 
 function parseNetlist(source) {
@@ -79,6 +108,7 @@ function parseNetlist(source) {
     const nodeSet = new Set();
     const names = new Set();
     const modelTypes = new Map();
+    const comments = leadingCaption(source);
     let title = '';
 
     const addNode = node => {
@@ -89,7 +119,9 @@ function parseNetlist(source) {
     };
 
     let inControl = false;
-    for (const { text, line } of statements) {
+    for (const entry of statements) {
+        if (entry.comment) continue;
+        const { text, line } = entry;
         if (inControl) {
             if (/^\.endc\b/i.test(text)) inControl = false;
             continue;
@@ -177,7 +209,7 @@ function parseNetlist(source) {
         if (component.type === 'Q') component.kind = modelTypes.get(component.model.toUpperCase()) === 'PNP' ? 'PNP' : 'NPN';
         if (component.type === 'M') component.kind = modelTypes.get(component.model.toUpperCase()) === 'PMOS' ? 'PMOS' : 'NMOS';
     }
-    return { title, components, nodeOrder, nodeSet };
+    return { title, comments, components, nodeOrder, nodeSet };
 }
 
 function buildNetlist({ components, nodeOrder }) {
@@ -442,33 +474,76 @@ function visibleNode(name) {
     return true;
 }
 
+function assignLevels(parsed, bottom) {
+    const { components, nodeOrder } = parsed;
+    const adjacency = new Map(nodeOrder.map(node => [node, []]));
+    for (const comp of components) {
+        adjacency.get(comp.n1).push(comp.n2);
+        adjacency.get(comp.n2).push(comp.n1);
+    }
+    const levels = new Map([[bottom, 0]]);
+    const queue = [bottom];
+    for (const node of queue) {
+        for (const next of adjacency.get(node)) {
+            if (!levels.has(next)) {
+                levels.set(next, levels.get(node) + 1);
+                queue.push(next);
+            }
+        }
+    }
+    // 电压源正端比负端高一层，避免把串联电源支路压成同层水平连接。
+    for (let pass = 0; pass < nodeOrder.length; pass++) {
+        let changed = false;
+        for (const comp of components) {
+            if (comp.kind !== 'V' || comp.n1 === bottom) continue;
+            const minimum = comp.n2 === bottom ? 1 : (levels.get(comp.n2) ?? 0) + 1;
+            if ((levels.get(comp.n1) ?? 0) < minimum) {
+                levels.set(comp.n1, minimum);
+                changed = true;
+            }
+        }
+        if (!changed) break;
+    }
+    return levels;
+}
+
 export function parseSpice(source, options = {}) {
     const parsed = parseNetlist(source);
     const { top, bottom } = chooseTerminals(parsed);
     const allTwoPin = parsed.components.every(component => ['R', 'C', 'L', 'V', 'I', 'D'].includes(component.kind));
     let block;
     if (allTwoPin) {
-        try {
-            const tree = buildTree(parsed, parsed.components.map(component => component.order), top, bottom);
-            block = layoutTree(tree);
-        } catch (error) {
-            if (!(error instanceof SyntaxError) || !/非串并联/.test(error.message)) throw error;
-            block = layoutAdvanced(parsed, top, bottom);
+        const levels = assignLevels(parsed, bottom);
+        const nonGroundLevels = new Set(parsed.nodeOrder.filter(node => node !== bottom).map(node => levels.get(node)));
+        if (nonGroundLevels.size === 1 && nonGroundLevels.has(1)) {
+            block = layoutLayeredNetwork(parsed, levels, top, bottom);
+        } else {
+            try {
+                const tree = buildTree(parsed, parsed.components.map(component => component.order), top, bottom);
+                block = layoutTree(tree);
+            } catch (error) {
+                if (!(error instanceof SyntaxError) || !/非串并联/.test(error.message)) throw error;
+                block = layoutAdvanced(parsed, top, bottom);
+            }
         }
     } else {
         block = layoutAdvanced(parsed, top, bottom);
     }
-    const leftPad = 28, rightPad = 28, topPad = 34;
+    const comments = parsed.comments ?? [];
+    const captionWidth = Math.max(0, ...comments.map(line => textWidth(line) * 1.08));
+    const width = Math.max(block.width + 56, Math.ceil(captionWidth) + 56);
+    const leftPad = Math.round((width - block.width) / 2);
+    const topPad = 34 + (comments.length ? comments.length * 24 + 6 : 0);
     const ground = bottom === 'GND';
     const bottomPad = ground ? 42 : 24;
-    const width = block.width + leftPad + rightPad;
     const height = block.height + topPad + bottomPad;
     const layout = {
         width, height,
         components: block.components.map(point => ({ ...point, cx: point.cx + leftPad, cy: point.cy + topPad })),
         wires: block.wires.map(([x1, y1, x2, y2]) => [x1 + leftPad, y1 + topPad, x2 + leftPad, y2 + topPad]),
         dots: block.dots.map(([x, y]) => [x + leftPad, y + topPad]),
-        labels: []
+        labels: [],
+        captions: comments.map((text, index) => ({ text, x: width / 2, y: 24 + index * 24, anchor: 'middle' }))
     };
     const dedupeDots = list => [...new Map(list.map(([x, y]) => [`${x.toFixed(2)},${y.toFixed(2)}`, [x, y]])).values()];
     if (visibleNode(top) && !block.hideTopLabel) {
@@ -490,6 +565,7 @@ export function parseSpice(source, options = {}) {
     const diagram = {
         mode: 'spice',
         title: parsed.title,
+        comments,
         layout,
         points: [], wires: [],
         size: { width, height },
