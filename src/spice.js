@@ -1,4 +1,4 @@
-import { layoutAdvanced, layoutLayeredNetwork } from './advanced.js';
+import { layoutAdvanced, layoutLayeredNetwork, layoutTwoPinFallback } from './advanced.js';
 
 function fail(line, message) {
     throw new SyntaxError(`第 ${line} 行：${message}`);
@@ -575,7 +575,7 @@ export function parseSpice(source, options = {}) {
                 block = layoutTree(tree);
             } catch (error) {
                 if (!(error instanceof SyntaxError) || !/非串并联/.test(error.message)) throw error;
-                block = layoutAdvanced(parsed, top, bottom);
+                block = layoutTwoPinFallback(parsed, bottom);
             }
         }
     } else {

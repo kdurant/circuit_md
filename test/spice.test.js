@@ -218,6 +218,7 @@ test('verify.md 中的 SPICE 电路全部可以正常渲染', () => {
     assert.match(rlc, />R1 100 Ω<\/tspan>/);
     const bridge = parseCircuit(blocks[6]);
     assert.equal(bridge.layout.components.filter(c => c.kind === 'D').length, 4);
+    assert.ok(bridge.layout.components.filter(c => c.kind === 'D').every(c => c.angle % 90 !== 0));
     const bjt = parseCircuit(blocks[7]);
     assert.equal(bjt.layout.components.find(c => c.name === 'Q1').kind, 'NPN');
     assert.equal(bjt.layout.labels.filter(label => label.text === 'vcc').length, 1);
@@ -230,6 +231,35 @@ test('verify.md 中的 SPICE 电路全部可以正常渲染', () => {
     assert.match(renderCircuit(blocks[5]), />RC low pass filter<\/text>/);
     assert.deepEqual(controlled.layout.components.filter(c => c.kind === 'OPAMP').map(c => c.name), ['OPAMP']);
     assert.deepEqual(buildNetlist(blocks[9]).components.map(c => c.name), ['V1', 'RIN', 'RF', 'E1', 'RP', 'CP', 'E2', 'RL']);
+});
+
+test('非串并联二端网络回退到通用布局，无接地支路的节点不落地', () => {
+    const source = `V1 n1 0 DC 30
+R1 n1 n2 5
+R2 n2 0 4
+R3 n2 n3 1
+R4 n1 n3 3
+R5 n3 n4 2
+V2 n4 0 DC 15
+.control
+    op
+    let i3 = @r4[i]
+    print i3
+.endc
+.end`;
+    const { layout } = parseCircuit(source);
+    const points = Object.fromEntries(layout.components.map(point => [point.name, point]));
+    assert.deepEqual(Object.keys(points).sort(), ['R1', 'R2', 'R3', 'R4', 'R5', 'V1', 'V2']);
+    assert.equal(points.R3.cy, points.R5.cy);
+    assert.ok(points.R4.cy < points.R3.cy);
+    const junctionX = layout.labels.find(label => label.text === 'n3').x - 10;
+    assert.ok(layout.dots.some(([x, y]) => x === junctionX && y === points.R3.cy));
+    assert.ok(layout.wires.some(([x1, y1, x2, y2]) =>
+        x1 === junctionX && x2 === junctionX && y1 === points.R3.cy && y2 === points.R4.cy));
+    assert.ok(!layout.wires.some(([x1, y1, x2, y2]) =>
+        x1 === junctionX && x2 === junctionX && Math.max(y1, y2) > points.R3.cy));
+    assert.equal(points.V1.angle, 90);
+    assert.equal(points.V2.angle, 90);
 });
 
 test('单层二端网络按节点对分组，组内支路按网表顺序排列', () => {

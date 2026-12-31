@@ -5981,12 +5981,12 @@ function layoutLayeredNetwork(parsed, bottom) {
   const columnLabelSpace = (comp) => labelGap(comp.kind) + labelWidth(comp);
   let nextX = 0;
   const columnsByNode = groundBranches.map((branches, index) => {
-    if (!branches.length) fail(components[0].line, `\u8282\u70B9 ${nodes[index]} \u6CA1\u6709\u901A\u5411\u5730\u7684\u652F\u8DEF\uFF0C\u65E0\u6CD5\u6309\u5206\u5C42\u89C4\u5219\u5E03\u5C40`);
-    return branches.map((comp, column) => {
+    const slots = branches.length ? branches : [null];
+    return slots.map((comp, column) => {
       const x = nextX;
-      const layoutGap = column === branches.length - 1 ? gapWidths[index] : 0;
+      const layoutGap = column === slots.length - 1 ? gapWidths[index] : 0;
       const nodeLabelSpace = column === 0 && visibleName(nodes[index]) ? textWidth(nodes[index]) + 28 : 0;
-      nextX += Math.max(columnLabelSpace(comp) + 32, layoutGap, nodeLabelSpace);
+      nextX += Math.max(comp ? columnLabelSpace(comp) + 32 : 32, layoutGap, nodeLabelSpace);
       return { comp, x };
     });
   });
@@ -6020,27 +6020,34 @@ function layoutLayeredNetwork(parsed, bottom) {
       track++;
     }
   }
-  const minColumn = columnsByNode[0][0].x, maxColumn = columnsByNode.at(-1).at(-1).x;
+  const groundColumns = columnsByNode.flat().filter(({ comp }) => comp);
+  const minColumn = groundColumns[0].x, maxColumn = groundColumns.at(-1).x;
   const centerY = (nodeRowY + groundY) / 2;
   for (const [index, columns] of columnsByNode.entries()) {
     const min = columns[0].x, max = columns.at(-1).x;
     if (max > min) canvas.segment(min, nodeRowY, max, nodeRowY);
+    let labelY = nodeRowY;
     for (const { comp, x } of columns) {
-      const pin1Top = comp.n1 !== bottom;
-      const point = canvas.add(comp.name, comp.kind, comp.value, x, centerY, pin1Top ? 90 : 270);
-      canvas.segment(x, nodeRowY, x, canvas.pin(point, pin1Top ? 1 : 2).y);
-      canvas.segment(x, canvas.pin(point, pin1Top ? 2 : 1).y, x, groundY);
-      if (x > minColumn && x < maxColumn) canvas.dot(x, groundY);
+      if (comp) {
+        const pin1Top = comp.n1 !== bottom;
+        const point = canvas.add(comp.name, comp.kind, comp.value, x, centerY, pin1Top ? 90 : 270);
+        canvas.segment(x, nodeRowY, x, canvas.pin(point, pin1Top ? 1 : 2).y);
+        canvas.segment(x, canvas.pin(point, pin1Top ? 2 : 1).y, x, groundY);
+        if (x > minColumn && x < maxColumn) canvas.dot(x, groundY);
+      }
+      let degree = Number(Boolean(comp)) + Number(x > min) + Number(x < max) + (directPorts.get(x) ?? 0);
       const rows = trunks.get(x);
       if (rows) {
         const highest = Math.min(...rows);
-        canvas.segment(x, nodeRowY, x, highest);
-        for (const y of rows) if (y !== highest) canvas.dot(x, y);
+        const lowest = degree ? nodeRowY : Math.max(...rows);
+        if (lowest !== highest) canvas.segment(x, lowest, x, highest);
+        for (const y of rows) if (y !== highest && y !== lowest) canvas.dot(x, y);
+        if (x === min) labelY = lowest;
+        degree++;
       }
-      const degree = 1 + Number(x > min) + Number(x < max) + (directPorts.get(x) ?? 0) + Number(Boolean(rows));
       if (degree > 2) canvas.dot(x, nodeRowY);
     }
-    canvas.node(nodes[index], min, nodeRowY, { dot: false, labelOffsetY: 22 });
+    canvas.node(nodes[index], min, labelY, { dot: false, labelOffsetY: 22 });
   }
   if (minColumn !== maxColumn) canvas.segment(minColumn, groundY, maxColumn, groundY);
   const groundX = (minColumn + maxColumn) / 2;
@@ -6052,24 +6059,23 @@ function layoutLayeredNetwork(parsed, bottom) {
   block2.hideTopLabel = true;
   return block2;
 }
-function layoutBridge(parsed, top, bottom) {
+function layoutBridge(parsed, bottom) {
   const { components } = parsed;
-  const source = requireComponent(components[0].line, components.find((c) => c.kind === "V"), "AC \u8F93\u5165\u7535\u6E90");
+  const diodes = components.filter((c) => c.kind === "D");
+  const source = components.find((c) => c.kind === "V");
+  if (!source || diodes.length !== 4) return null;
   const acp = source.n1, acn = source.n2;
   const isBetween = (c, a, b) => c.n1 === a && c.n2 === b || c.n1 === b && c.n2 === a;
-  const diodes = components.filter((c) => c.kind === "D");
-  if (diodes.length !== 4) fail(source.line, "\u975E\u4E32\u5E76\u8054\u7F51\u7EDC\u5F53\u524D\u4EC5\u652F\u6301\u56DB\u4E8C\u6781\u7BA1\u6865\u5F0F\u6574\u6D41\u7535\u8DEF");
   const outputNode = diodes.find((d) => d.n1 === acp && d.n2 !== bottom && d.n2 !== acn)?.n2 ?? diodes.find((d) => d.n1 === acn && d.n2 !== bottom && d.n2 !== acp)?.n2;
   const d1 = diodes.find((d) => d.n1 === acp && d.n2 === outputNode);
   const d2 = diodes.find((d) => d.n1 === acn && d.n2 === outputNode);
   const d3 = diodes.find((d) => d.n1 === bottom && d.n2 === acp);
   const d4 = diodes.find((d) => d.n1 === bottom && d.n2 === acn);
-  if (!d1 || !d2 || !d3 || !d4 || outputNode === void 0) fail(source.line, "\u65E0\u6CD5\u8BC6\u522B\u56DB\u4E8C\u6781\u7BA1\u6865\u5F0F\u6574\u6D41\u8FDE\u63A5");
+  if (!d1 || !d2 || !d3 || !d4 || (/* @__PURE__ */ new Set([d1, d2, d3, d4])).size !== 4) return null;
   const remaining = components.filter((c) => c !== source && !diodes.includes(c));
   const rref = remaining.find((c) => isBetween(c, acn, bottom));
   const loads = remaining.filter((c) => isBetween(c, outputNode, bottom));
-  const unused = remaining.filter((c) => c !== rref && !loads.includes(c));
-  if (unused.length) fail(unused[0].line, `\u6865\u5F0F\u6574\u6D41\u5E03\u5C40\u6682\u4E0D\u652F\u6301\u989D\u5916\u652F\u8DEF ${unused[0].name}`);
+  if (remaining.some((c) => c.kind === "F" || c !== rref && !loads.includes(c))) return null;
   const canvas = createCanvas();
   const center = { x: 300, y: 180 }, radius = 90;
   const nodes = {
@@ -6426,13 +6432,15 @@ function layoutControlled(parsed, top, bottom) {
 function centerLabel(canvas, name, x, y) {
   canvas.node(name, x, y);
 }
+function layoutTwoPinFallback(parsed, bottom) {
+  return layoutBridge(parsed, bottom) ?? layoutLayeredNetwork(parsed, bottom);
+}
 function layoutAdvanced(parsed, top, bottom) {
   const currentControlledSource = parsed.components.find((component) => component.kind === "F");
-  if (currentControlledSource) fail(currentControlledSource.line, "\u542B\u6D41\u63A7\u7535\u6D41\u6E90 F \u7684\u7535\u8DEF\u76EE\u524D\u4EC5\u652F\u6301\u5355\u5C42\u6216\u4E32\u5E76\u8054\u5E03\u5C40");
+  if (currentControlledSource) fail(currentControlledSource.line, "\u542B\u6D41\u63A7\u7535\u6D41\u6E90 F \u548C\u591A\u7AEF\u5668\u4EF6\u7684\u6DF7\u5408\u7535\u8DEF\u6682\u4E0D\u652F\u6301\u81EA\u52A8\u5E03\u5C40");
   const kinds = new Set(parsed.components.map((c) => c.kind));
   if ([...kinds].some((kind) => transistorKinds.has(kind))) return layoutTransistor(parsed, bottom);
-  if (kinds.has("E")) return layoutControlled(parsed, top, bottom);
-  return layoutBridge(parsed, top, bottom);
+  return layoutControlled(parsed, top, bottom);
 }
 
 // src/spice.js
@@ -6996,7 +7004,7 @@ function parseSpice(source, options = {}) {
         block2 = layoutTree(tree);
       } catch (error) {
         if (!(error instanceof SyntaxError) || !/非串并联/.test(error.message)) throw error;
-        block2 = layoutAdvanced(parsed, top, bottom);
+        block2 = layoutTwoPinFallback(parsed, bottom);
       }
     }
   } else {

@@ -168,12 +168,13 @@ export function layoutLayeredNetwork(parsed, bottom) {
     const columnLabelSpace = comp => labelGap(comp.kind) + labelWidth(comp);
     let nextX = 0;
     const columnsByNode = groundBranches.map((branches, index) => {
-        if (!branches.length) fail(components[0].line, `节点 ${nodes[index]} 没有通向地的支路，无法按分层规则布局`);
-        return branches.map((comp, column) => {
+        // 无对地支路的节点也占一列，只作为水平支路的接点。
+        const slots = branches.length ? branches : [null];
+        return slots.map((comp, column) => {
             const x = nextX;
-            const layoutGap = column === branches.length - 1 ? gapWidths[index] : 0;
+            const layoutGap = column === slots.length - 1 ? gapWidths[index] : 0;
             const nodeLabelSpace = column === 0 && visibleName(nodes[index]) ? textWidth(nodes[index]) + 28 : 0;
-            nextX += Math.max(columnLabelSpace(comp) + 32, layoutGap, nodeLabelSpace);
+            nextX += Math.max(comp ? columnLabelSpace(comp) + 32 : 32, layoutGap, nodeLabelSpace);
             return { comp, x };
         });
     });
@@ -209,27 +210,34 @@ export function layoutLayeredNetwork(parsed, bottom) {
         }
     }
 
-    const minColumn = columnsByNode[0][0].x, maxColumn = columnsByNode.at(-1).at(-1).x;
+    const groundColumns = columnsByNode.flat().filter(({ comp }) => comp);
+    const minColumn = groundColumns[0].x, maxColumn = groundColumns.at(-1).x;
     const centerY = (nodeRowY + groundY) / 2;
     for (const [index, columns] of columnsByNode.entries()) {
         const min = columns[0].x, max = columns.at(-1).x;
         if (max > min) canvas.segment(min, nodeRowY, max, nodeRowY);
+        let labelY = nodeRowY;
         for (const { comp, x } of columns) {
-            const pin1Top = comp.n1 !== bottom;
-            const point = canvas.add(comp.name, comp.kind, comp.value, x, centerY, pin1Top ? 90 : 270);
-            canvas.segment(x, nodeRowY, x, canvas.pin(point, pin1Top ? 1 : 2).y);
-            canvas.segment(x, canvas.pin(point, pin1Top ? 2 : 1).y, x, groundY);
-            if (x > minColumn && x < maxColumn) canvas.dot(x, groundY);
+            if (comp) {
+                const pin1Top = comp.n1 !== bottom;
+                const point = canvas.add(comp.name, comp.kind, comp.value, x, centerY, pin1Top ? 90 : 270);
+                canvas.segment(x, nodeRowY, x, canvas.pin(point, pin1Top ? 1 : 2).y);
+                canvas.segment(x, canvas.pin(point, pin1Top ? 2 : 1).y, x, groundY);
+                if (x > minColumn && x < maxColumn) canvas.dot(x, groundY);
+            }
+            let degree = Number(Boolean(comp)) + Number(x > min) + Number(x < max) + (directPorts.get(x) ?? 0);
             const rows = trunks.get(x);
             if (rows) {
                 const highest = Math.min(...rows);
-                canvas.segment(x, nodeRowY, x, highest);
-                for (const y of rows) if (y !== highest) canvas.dot(x, y);
+                const lowest = degree ? nodeRowY : Math.max(...rows);
+                if (lowest !== highest) canvas.segment(x, lowest, x, highest);
+                for (const y of rows) if (y !== highest && y !== lowest) canvas.dot(x, y);
+                if (x === min) labelY = lowest;
+                degree++;
             }
-            const degree = 1 + Number(x > min) + Number(x < max) + (directPorts.get(x) ?? 0) + Number(Boolean(rows));
             if (degree > 2) canvas.dot(x, nodeRowY);
         }
-        canvas.node(nodes[index], min, nodeRowY, { dot: false, labelOffsetY: 22 });
+        canvas.node(nodes[index], min, labelY, { dot: false, labelOffsetY: 22 });
     }
 
     if (minColumn !== maxColumn) canvas.segment(minColumn, groundY, maxColumn, groundY);
@@ -243,13 +251,13 @@ export function layoutLayeredNetwork(parsed, bottom) {
     return block;
 }
 
-function layoutBridge(parsed, top, bottom) {
+function layoutBridge(parsed, bottom) {
     const { components } = parsed;
-    const source = requireComponent(components[0].line, components.find(c => c.kind === 'V'), 'AC 输入电源');
+    const diodes = components.filter(c => c.kind === 'D');
+    const source = components.find(c => c.kind === 'V');
+    if (!source || diodes.length !== 4) return null;
     const acp = source.n1, acn = source.n2;
     const isBetween = (c, a, b) => (c.n1 === a && c.n2 === b) || (c.n1 === b && c.n2 === a);
-    const diodes = components.filter(c => c.kind === 'D');
-    if (diodes.length !== 4) fail(source.line, '非串并联网络当前仅支持四二极管桥式整流电路');
     // 根据二极管方向识别桥式整流的四个节点。
     const outputNode = diodes.find(d => d.n1 === acp && d.n2 !== bottom && d.n2 !== acn)?.n2
         ?? diodes.find(d => d.n1 === acn && d.n2 !== bottom && d.n2 !== acp)?.n2;
@@ -257,12 +265,11 @@ function layoutBridge(parsed, top, bottom) {
     const d2 = diodes.find(d => d.n1 === acn && d.n2 === outputNode);
     const d3 = diodes.find(d => d.n1 === bottom && d.n2 === acp);
     const d4 = diodes.find(d => d.n1 === bottom && d.n2 === acn);
-    if (!d1 || !d2 || !d3 || !d4 || outputNode === undefined) fail(source.line, '无法识别四二极管桥式整流连接');
+    if (!d1 || !d2 || !d3 || !d4 || new Set([d1, d2, d3, d4]).size !== 4) return null;
     const remaining = components.filter(c => c !== source && !diodes.includes(c));
     const rref = remaining.find(c => isBetween(c, acn, bottom));
     const loads = remaining.filter(c => isBetween(c, outputNode, bottom));
-    const unused = remaining.filter(c => c !== rref && !loads.includes(c));
-    if (unused.length) fail(unused[0].line, `桥式整流布局暂不支持额外支路 ${unused[0].name}`);
+    if (remaining.some(c => c.kind === 'F' || (c !== rref && !loads.includes(c)))) return null;
 
     const canvas = createCanvas();
     // 菱形桥：左 acp、右 acn、上 out、下 GND。
@@ -636,11 +643,14 @@ function centerLabel(canvas, name, x, y) {
     canvas.node(name, x, y);
 }
 
+export function layoutTwoPinFallback(parsed, bottom) {
+    return layoutBridge(parsed, bottom) ?? layoutLayeredNetwork(parsed, bottom);
+}
+
 export function layoutAdvanced(parsed, top, bottom) {
     const currentControlledSource = parsed.components.find(component => component.kind === 'F');
-    if (currentControlledSource) fail(currentControlledSource.line, '含流控电流源 F 的电路目前仅支持单层或串并联布局');
+    if (currentControlledSource) fail(currentControlledSource.line, '含流控电流源 F 和多端器件的混合电路暂不支持自动布局');
     const kinds = new Set(parsed.components.map(c => c.kind));
     if ([...kinds].some(kind => transistorKinds.has(kind))) return layoutTransistor(parsed, bottom);
-    if (kinds.has('E')) return layoutControlled(parsed, top, bottom);
-    return layoutBridge(parsed, top, bottom);
+    return layoutControlled(parsed, top, bottom);
 }
