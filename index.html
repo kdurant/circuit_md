@@ -23,14 +23,15 @@
     #catalog small { display: block; margin: 0 }
     h2 { font-size: 18px }
     h2 span { font-size: 14px; font-weight: 400; color: #50637c }
-    article { display: grid; grid-template-columns: 38% 62%; border-radius: 14px; overflow: hidden; box-shadow: 0 6px 30px #1731530c; border: 1px solid #dbe3ec }
+    article { display: grid; grid-template-columns: minmax(0, 1fr); border-radius: 14px; overflow: hidden; box-shadow: 0 6px 30px #1731530c; border: 1px solid #dbe3ec }
     section { min-width: 0; display: flex; flex-direction: column; background: white }
     section:first-child { background: #142239; color: #ecf2ff }
     .bar { padding: 15px 22px; border-bottom: 1px solid #8295b738; font-size: 14px; font-weight: 600 }
     small { margin-left: auto; font: 12px monospace; opacity: .75 }
-    textarea { flex: 1; width: 100%; resize: none; background: transparent; border: 0; padding: 24px; color: #b3e9de; font: 16px/1.9 monospace; outline-offset: -3px }
+    textarea { width: 100%; height: clamp(200px, 32vh, 360px); resize: vertical; background: transparent; border: 0; padding: 24px; color: #b3e9de; font: 16px/1.9 monospace; outline-offset: -3px }
     #preview { flex: 1; padding: 24px; background: radial-gradient(#dbe4ef .9px, transparent 1px) 0 0 / 18px 18px; min-height: 460px; overflow-wrap: anywhere }
-    .circuit { display: grid; place-items: center; color: #123d71 }
+    .circuit { display: flex; overflow-x: auto; color: #123d71 }
+    .circuit > svg { display: block; flex: none; max-width: none !important; margin-inline: auto }
     pre { white-space: pre-wrap }
     details { margin-top: 16px; background: white; border: 1px solid #dbe3ec; padding: 12px 18px; border-radius: 10px }
     summary { cursor: pointer; font-weight: 600 }
@@ -38,7 +39,7 @@
     .circuit-warning { color: #804800; background: #fff6dc; padding: 10px 14px; border-left: 3px solid #da900d; font: inherit }
     footer { margin-top: 24px; display: flex; flex-wrap: wrap; gap: 16px 26px; color: #50637c }
     code { color: #154d9b; font: 14px monospace; background: #e5edf9; border-radius: 4px; padding: 3px 6px }
-    @media (max-width: 760px) { article { grid-template-columns: 100% } textarea { min-height: 260px } #preview { min-height: 300px } }
+    @media (max-width: 760px) { #preview { min-height: 300px } }
 </style>
 <main>
     <header>
@@ -50,7 +51,7 @@
     </header>
     <article>
         <section>
-            <label class="bar" for="editor">Markdown 源码 <small>.md</small></label>
+            <label class="bar" for="editor">原始网表 / Markdown 源码 <small>.md</small></label>
             <textarea id="editor" spellcheck="false"></textarea>
         </section>
         <section>
@@ -75,11 +76,11 @@
 <script type="importmap">
 {
     "imports": {
-        "./src/index.js": "./src/index.js?v=17",
-        "./src/renderer.js": "./src/renderer.js?v=17",
-        "./src/spice.js": "./src/spice.js?v=17",
-        "./src/advanced.js": "./src/advanced.js?v=17",
-        "./src/symbols.js": "./src/symbols.js?v=17"
+        "./src/index.js": "./src/index.js?v=19",
+        "./src/renderer.js": "./src/renderer.js?v=19",
+        "./src/spice.js": "./src/spice.js?v=19",
+        "./src/advanced.js": "./src/advanced.js?v=19",
+        "./src/symbols.js": "./src/symbols.js?v=19"
     }
 }
 </script>

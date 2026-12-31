@@ -165,10 +165,10 @@ function findOpampPorts(subcircuit) {
         (directOutput || hasBranch('R', outputStage.n1, outputPort))) return opampPorts;
 }
 
-function resolveOpampInstances(components, subcircuit) {
+function resolveSubcircuitInstance(components, subcircuit) {
     const instances = components.filter(component => component.type === 'X');
     if (!instances.length && subcircuit) fail(subcircuit.line, '暂不支持未实例化的顶层器件与子电路定义混合');
-    if (instances.length > 1) fail(instances[1].line, '自动布局当前仅支持一个运放实例');
+    if (instances.length > 1) fail(instances[1].line, '自动布局当前仅支持一个子电路实例');
     for (const instance of instances) {
         if (!subcircuit || instance.model.toUpperCase() !== subcircuit.name.toUpperCase()) {
             fail(instance.line, `${instance.name} 引用了未定义的子电路 ${instance.model}`);
@@ -176,13 +176,15 @@ function resolveOpampInstances(components, subcircuit) {
         if (instance.nodes.length !== subcircuit.ports.length) {
             fail(instance.line, `${instance.name} 的节点数与 .subckt ${subcircuit.name} 的端口数不匹配`);
         }
-        const opampPorts = findOpampPorts(subcircuit);
-        if (!opampPorts) fail(instance.line, `${instance.name} 不符合三端理想运放或单极点运放模型`);
-        instance.kind = 'OPAMP';
+        const opampPorts = subcircuit.behavioralSource ? undefined : findOpampPorts(subcircuit);
+        if (!opampPorts && !subcircuit.behavioralSource) {
+            fail(instance.line, `${instance.name} 不符合三端理想运放或单极点运放模型`);
+        }
+        instance.kind = opampPorts ? 'OPAMP' : 'X';
         instance.model = subcircuit.name;
         instance.value = subcircuit.name;
         instance.pinNames = subcircuit.ports;
-        instance.opampNodes = opampPorts.map(port => instance.nodes[subcircuit.ports.indexOf(port)]);
+        if (opampPorts) instance.opampNodes = opampPorts.map(port => instance.nodes[subcircuit.ports.indexOf(port)]);
     }
 }
 
@@ -254,10 +256,19 @@ function parseNetlist(source) {
         const tokens = splitSpiceTokens(text);
         const name = tokens[0];
         const type = name[0].toUpperCase();
-        if (!supported.has(type) && (type !== 'X' || inSubcircuit)) fail(line, `暂不支持的 SPICE 元件 ${name}`);
+        const behavioral = type === 'B' && inSubcircuit;
+        if (!supported.has(type) && !behavioral && (type !== 'X' || inSubcircuit)) fail(line, `暂不支持的 SPICE 元件 ${name}`);
         if (tokens.length < 4) fail(line, `${name} 的 SPICE 语句不完整，应为 ${type} 位号 节点1 节点2 参数`);
         if (names.has(name.toLowerCase())) fail(line, `SPICE 位号 ${name} 重复`);
         names.add(name.toLowerCase());
+        if (behavioral) {
+            if (!/^[VI]\s*=\s*\S/i.test(tokens.slice(3).join(' '))) {
+                fail(line, `${name} 的行为源需要 V= 或 I= 表达式`);
+            }
+            // 芯片图符由端口定义决定，内部表达式只交给 SPICE 仿真器。
+            subcircuit.behavioralSource ??= { name, line };
+            continue;
+        }
         if (type === 'X') {
             const positional = getPositionalTokens(tokens.slice(1));
             if (positional.length < 3) fail(line, `${name} 的 X 实例缺少节点或子电路名称`);
@@ -318,9 +329,13 @@ function parseNetlist(source) {
 
     if (inSubcircuit) fail(subcircuit.line, `.subckt ${subcircuit.name} 缺少 .ends`);
     const standalone = main.components.length ? undefined : subcircuit;
+    if (standalone?.behavioralSource) {
+        const { name, line } = standalone.behavioralSource;
+        fail(line, `暂不支持单独绘制行为源 ${name}，请通过顶层 X 实例预览子电路`);
+    }
     const { components, nodeOrder, nodeSet } = standalone?.scope ?? main;
     if (!components.length) fail(statements.at(-1)?.line ?? 1, 'SPICE 网表中没有可绘制的元件');
-    if (!standalone) resolveOpampInstances(components, subcircuit);
+    if (!standalone) resolveSubcircuitInstance(components, subcircuit);
     const voltageSources = new Map(components.filter(component => component.type === 'V')
         .map(component => [component.name.toUpperCase(), component.name]));
     for (const component of components) {
@@ -700,7 +715,7 @@ export function parseSpice(source, options = {}) {
         layout.labels.push({ text: top, x: topPosition.x + leftPad, y: topPosition.y + topPad - 12, anchor: 'start' });
     }
     for (const node of block.internal) {
-        if (visibleNode(node.name) || ports.includes(node.name)) {
+        if (node.forceLabel || visibleNode(node.name) || ports.includes(node.name)) {
             layout.labels.push({ text: node.name, x: node.x + leftPad + 10, y: node.y + topPad + (node.labelOffsetY ?? -8), anchor: 'start' });
             if (node.dot !== false) layout.dots.push([node.x + leftPad, node.y + topPad]);
         }

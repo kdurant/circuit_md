@@ -424,6 +424,126 @@ X1 in vn out OPAMP AOL=100k GBW=10Meg
     assert.throws(() => parseCircuit(directOutput.replace('C1 n2 0', 'C1 n2 vp')), /不符合.*单极点/);
 });
 
+test('MP1584 按降压电路布局，引脚按端口顺序连接到正确的外围节点', () => {
+    const model = `.subckt MP1584 vin en freq gnd bst sw fb comp
++ params: FSW=1Meg VREF=0.8
+VOSC ramp gnd PULSE(0 1 0
++ {0.99/FSW} {0.005/FSW} {0.005/FSW} {1/FSW})
+BEN enable gnd V={(V(en,gnd)>1.5)*(V(vin,gnd)>5)}
+BERR gnd ctrl I={V(enable,gnd)*300u*
++ (VREF-V(fb,gnd))}
+S1 vin sw pwm gnd SWMOD
+.model SWMOD SW(RON=0.15 ROFF=100Meg
++ VT=0.5 VH=0)
+.ends MP1584`;
+    const instance = `XU1 in en freq 0 bst sw sense comp mp1584
++ FSW={FSW}`;
+    const source = `.param FSW=1Meg
+${model}
+V1 in 0 24
+R1 in en 100k
+R2 freq 0 100k
+${instance}
+C1 bst sw 100n
+D1 0 sw SS34
+C12 comp ncomp 150p
+R3 ncomp 0 100k
+L1 sw out 15u
+R6 out sense 301k
+R7 sense 0 40.2k
+RL out 0 10
+.control
+    tran 50n 30m
+.endc
+.end`;
+    const { layout, netlist } = parseCircuit(source);
+    const chip = netlist.components.find(c => c.name === 'XU1');
+    assert.equal(chip.kind, 'X');
+    assert.equal(chip.model, 'MP1584');
+    assert.deepEqual(chip.pins, [
+        { name: 'vin', net: 'in' }, { name: 'en', net: 'en' },
+        { name: 'freq', net: 'freq' }, { name: 'GND', net: 'GND' },
+        { name: 'bst', net: 'bst' }, { name: 'sw', net: 'sw' },
+        { name: 'fb', net: 'sense' }, { name: 'comp', net: 'comp' }
+    ]);
+    assert.deepEqual(netlist.nets.find(net => net.name === 'sense').pins, ['R6.2', 'R7.1', 'XU1.fb']);
+    assert.deepEqual(layout.components.map(c => c.name).sort(), ['C1', 'C12', 'D1', 'L1', 'R1', 'R2', 'R3', 'R6', 'R7', 'RL', 'V1', 'XU1']);
+    const connections = new Map();
+    for (const [x1, y1, x2, y2] of layout.wires) {
+        const junctions = layout.dots.filter(([x, y]) =>
+            x >= Math.min(x1, x2) && x <= Math.max(x1, x2) &&
+            y >= Math.min(y1, y2) && y <= Math.max(y1, y2));
+        const points = [[x1, y1], [x2, y2], ...junctions].map(point => point.join(','));
+        for (const point of points) {
+            if (!connections.has(point)) connections.set(point, []);
+            connections.get(point).push(...points);
+        }
+    }
+    const symbol = layout.components.find(c => c.name === 'XU1');
+    const { bodyWidth, bodyHeight } = symbol;
+    assert.deepEqual(symbol.pins.filter(pin => pin.x === -bodyWidth / 2).map(pin => pin.name), ['vin', 'en', 'freq']);
+    assert.deepEqual(symbol.pins.filter(pin => pin.x === bodyWidth / 2).map(pin => pin.name), ['bst', 'sw', 'fb', 'comp']);
+    assert.deepEqual(symbol.pins.filter(pin => pin.y === bodyHeight / 2).map(pin => pin.name), ['GND']);
+    const positions = Object.fromEntries(layout.components.map(part => [part.name, part]));
+    assert.ok(positions.V1.cx < symbol.cx && symbol.cx < positions.L1.cx && positions.L1.cx < positions.RL.cx);
+    assert.equal(positions.L1.cy, symbol.cy + symbol.pins.find(pin => pin.name === 'sw').y);
+    const pins = symbol.pins.map(pin => ({ ...pin, point: `${symbol.cx + pin.x},${symbol.cy + pin.y}` }));
+    for (const pin of pins) {
+        const visited = new Set([pin.point]);
+        for (const point of visited) for (const next of connections.get(point) ?? []) visited.add(next);
+        const label = layout.labels.find(label => label.text === pin.net);
+        const target = pin.net === 'GND'
+            ? `${layout.ground.x},${layout.ground.y}` : `${label.x - 10},${label.y - 22}`;
+        assert.ok(visited.has(target), `${pin.name} 应连到 ${pin.net}`);
+        assert.ok(pins.every(other => other.net === pin.net || !visited.has(other.point)), `${pin.name} 不应与其他网络短接`);
+    }
+    const svg = renderCircuit(source);
+    assert.match(svg, /data-name="XU1"><g data-kind="X"/);
+    assert.match(svg, />fb<\/text>/);
+    assert.doesNotMatch(svg, /data-name="(?:BEN|BERR|S1)"/);
+    assert.ok(parseCircuit(`${model}\n${instance}`).layout.ground);
+    assert.throws(() => parseCircuit(model), /第 5 行.*行为源 BEN/);
+    assert.throws(() => parseCircuit(source.replace('sense comp mp1584', 'sense mp1584')), /端口数不匹配/);
+
+    const renamedPorts = { vin: 'p1', en: 'p2', freq: 'p3', gnd: 'p4', bst: 'p5', sw: 'p6', fb: 'p7', comp: 'p8' };
+    const renamedModel = model.replace(/MP1584/g, 'U_DEMO')
+        .replace(/\b(?:vin|en|freq|gnd|bst|sw|fb|comp)\b/g, name => renamedPorts[name])
+        .replace('p1 p2 p3 p4 p5 p6 p7 p8', 'p8 p7 p6 p5 p4 p3 p2 p1');
+    const renamed = source.replace(model, renamedModel)
+        .replace(instance, 'XU1 comp sense sw bst 0 freq en in U_DEMO');
+    const renamedLayout = parseCircuit(renamed).layout;
+    assert.deepEqual(renamedLayout.wires, layout.wires);
+    assert.deepEqual(renamedLayout.components.find(c => c.name === 'XU1').pins.map(pin => pin.name),
+        ['p1', 'p2', 'p3', 'p5', 'p6', 'p7', 'p8', 'p4']);
+
+    const withoutBootstrap = parseCircuit(source.replace('C1 bst sw 100n\n', '')).layout;
+    const generic = withoutBootstrap.components.find(c => c.name === 'XU1');
+    assert.ok(generic.pins.every(pin => pin.y === generic.bodyHeight / 2));
+});
+
+test('五端降压子电路按外围连线布局，无需电路型号或约定引脚名', () => {
+    const source = `.subckt DEMO p3 p5 p1 p4 p2
+B1 p3 p4 V={V(p1,p4)}
+.ends DEMO
+V7 n1 0 12
+C3 n2 n3 100n
+D2 0 n2 SS34
+L2 n2 n6 10u
+R4 n6 n5 200k
+R5 n5 0 50k
+C4 n6 0 22u
+X7 n2 n5 n1 0 n3 DEMO`;
+    const { layout } = parseCircuit(source);
+    const parts = Object.fromEntries(layout.components.map(part => [part.name, part]));
+    const { pins, bodyWidth, bodyHeight, cx, cy } = parts.X7;
+    assert.equal(pins[0].name, 'p1');
+    assert.equal(pins[0].x, -bodyWidth / 2);
+    assert.deepEqual(pins.filter(pin => pin.x === bodyWidth / 2).map(pin => pin.name), ['p2', 'p3', 'p5']);
+    assert.deepEqual(pins.filter(pin => pin.y === bodyHeight / 2).map(pin => pin.name), ['p4']);
+    assert.ok(parts.V7.cx < cx && cx < parts.L2.cx && parts.L2.cx < parts.C4.cx);
+    assert.equal(cy + pins.find(pin => pin.name === 'p3').y, parts.L2.cy);
+});
+
 test('独立 .subckt 渲染内部器件，VSS 以普通端口接到底部母线', () => {
     const source = `.subckt dut VSS Vop Von
 C Von VSS 10p

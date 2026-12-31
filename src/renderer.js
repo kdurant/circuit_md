@@ -15,6 +15,19 @@ const fieldColor = '#006464';
 const labelColor = '#0F0F0F';
 const pageColor = '#F5F4EF';
 
+function drawSubcircuit(point) {
+    const { bodyWidth, bodyHeight, pins } = point;
+    const halfWidth = bodyWidth / 2;
+    const body = `<rect x="${-halfWidth}" y="${-bodyHeight / 2}" width="${bodyWidth}" height="${bodyHeight}" fill="${fillColor}"/>`;
+    const pinNames = pins.map(({ name, x, y }) => {
+        const left = x === -halfWidth, right = x === halfWidth;
+        const anchor = left ? 'start' : right ? 'end' : 'middle';
+        const textX = x + (left ? 9 : right ? -9 : 0), textY = y + (left || right ? 5 : -10);
+        return `<text x="${textX}" y="${textY}" text-anchor="${anchor}" fill="${symbolColor}" stroke="none">${escapeXml(name)}</text>`;
+    }).join('');
+    return body + pinNames;
+}
+
 function drawPoint(point) {
     const { name, kind, value } = point;
     if (name === 'GND') return `<path d="M0 0v8.67h8.67L0 17.33L-8.67 8.67H0" stroke="${symbolColor}"/>`;
@@ -23,7 +36,8 @@ function drawPoint(point) {
         : kind === 'E' ? `<path d="M0 -17.33L17.33 0 0 17.33 -17.33 0Z" fill="${fillColor}" stroke="none"/>`
         : kind === 'OPAMP' ? `<path d="M-34.67 -34.67L34.67 0L-34.67 34.67Z" fill="${fillColor}" stroke="none"/>` : '';
     const transform = `rotate(${point.angle ?? 90})${point.flipY ? ' scale(1 -1)' : ''}`;
-    const shape = `<g stroke="${symbolColor}" color="${symbolColor}" fill="none" data-name="${escapeXml(name)}"><g data-kind="${kind}" transform="${transform}">${backdrop}${symbols[kind]}</g></g>`;
+    const symbol = kind === 'X' ? drawSubcircuit(point) : backdrop + symbols[kind];
+    const shape = `<g stroke="${symbolColor}" color="${symbolColor}" fill="none" data-name="${escapeXml(name)}"><g data-kind="${kind}" transform="${transform}">${symbol}</g></g>`;
     const defaultX = kind === 'V' || kind === 'I' || kind === 'F' ? 23
         : kind === 'C' ? 19 : kind === 'L' ? 12 : kind === 'D' ? 15 : 15;
     const labelX = point.labelX ?? defaultX;

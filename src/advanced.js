@@ -48,6 +48,9 @@ function createCanvas() {
         components.push(point);
         if (kind === 'OPAMP') {
             touch(x - 58, y - 44); touch(x + 60, y + 44);
+        } else if (kind === 'X') {
+            touch(x - point.bodyWidth / 2, y - point.bodyHeight / 2);
+            touch(x + point.bodyWidth / 2, y + point.bodyHeight / 2);
         } else if (transistorKinds.has(kind)) {
             touch(x - 42, y - 42); touch(x + 44, y + 42);
         } else if (kind === 'E') {
@@ -78,7 +81,9 @@ function createCanvas() {
     function dot(x, y) { dots.push([x, y]); }
     function node(name, x, y, options = {}) {
         internal.push({ name, x, y, ...options });
-        if (options.labelOffsetY !== undefined && visibleName(name)) touch(x + 10 + textWidth(name), y + options.labelOffsetY);
+        if (options.labelOffsetY !== undefined && (options.forceLabel || visibleName(name))) {
+            touch(x + 10 + textWidth(name), y + options.labelOffsetY);
+        }
     }
     function pin(point, name) {
         const angle = point.angle ?? 0;
@@ -153,8 +158,298 @@ export function getDeviceFlowPriority(component, bottom) {
     return /^[RCL](?:load|l)(?:$|[\d_])/i.test(component.name) ? 1 : 0;
 }
 
-export function layoutLayeredNetwork(parsed, bottom, { nodeLabelsAbove = false } = {}) {
+function matchBuck(instance, components, gnd) {
+    const ports = new Map(instance.nodes.map((net, index) => [net, { net, name: instance.pinNames[index] }]));
+    if (!ports.has(gnd) || ports.size !== instance.nodes.length) return;
+    const branches = new Map();
+    for (const part of components) {
+        for (const node of part.nodes) {
+            if (!branches.has(node)) branches.set(node, []);
+            branches.get(node).push(part);
+        }
+    }
+    const partsAt = node => branches.get(node) ?? [];
+    const other = (part, node) => part.n1 === node ? part.n2 : part.n1;
+    const across = (kind, a, b) => partsAt(a).find(part => part.kind === kind && other(part, a) === b);
+    const shunts = node => partsAt(node).filter(part => other(part, node) === gnd);
+
+    // 续流二极管、自举电容和向外串联的电感共同确定开关节点。
+    const switches = [];
+    for (const diode of partsAt(gnd)) {
+        const sw = diode.n2;
+        if (diode.kind !== 'D' || diode.n1 !== gnd || sw === gnd || !ports.has(sw)) continue;
+        const bootstraps = partsAt(sw).filter(part => part.kind === 'C' &&
+            other(part, sw) !== gnd && other(part, sw) !== sw && ports.has(other(part, sw)));
+        const inductors = partsAt(sw).filter(part => part.kind === 'L' && !ports.has(other(part, sw)));
+        if (bootstraps.length !== 1 || inductors.length !== 1) continue;
+        const [bootstrap] = bootstraps, [inductor] = inductors;
+        switches.push({ diode, sw, bootstrap, inductor, bst: other(bootstrap, sw), afterInductor: other(inductor, sw) });
+    }
+    if (switches.length !== 1) return;
+    const [{ diode, sw, bootstrap, inductor, bst, afterInductor }] = switches;
+    const remaining = new Set([...ports.keys()].filter(net => ![gnd, sw, bst].includes(net)));
+
+    // 输出在电感之后，可隔一个串联电阻；输出经分压电阻回到芯片。
+    const outputCandidates = [{ output: afterInductor }];
+    for (const part of partsAt(afterInductor)) {
+        const node = other(part, afterInductor);
+        if (part.kind === 'R' && node !== afterInductor && !ports.has(node)) {
+            outputCandidates.push({ output: node, seriesLoss: part });
+        }
+    }
+    const feedbacks = [];
+    for (const candidate of outputCandidates) {
+        for (const feedbackHigh of partsAt(candidate.output)) {
+            const fb = other(feedbackHigh, candidate.output);
+            if (feedbackHigh.kind !== 'R' || !remaining.has(fb)) continue;
+            const feedbackLow = across('R', fb, gnd);
+            if (feedbackLow) feedbacks.push({ ...candidate, fb, feedbackHigh, feedbackLow });
+        }
+    }
+    if (feedbacks.length !== 1) return;
+    const [{ output, seriesLoss, fb, feedbackHigh, feedbackLow }] = feedbacks;
+    remaining.delete(fb);
+
+    // 优先选直接供电的输入；存在多个候选时，用对地滤波电容进一步区分。
+    const powered = [...remaining].filter(net => across('V', net, gnd));
+    const inputCandidates = powered.length === 1 ? powered
+        : (powered.length ? powered : [...remaining]).filter(net => across('C', net, gnd));
+    if (inputCandidates.length !== 1) return;
+    const [vin] = inputCandidates;
+    remaining.delete(vin);
+    const inputParts = shunts(vin).sort((a, b) => getDeviceFlowPriority(a, gnd) - getDeviceFlowPriority(b, gnd));
+    const outputParts = shunts(output);
+
+    // 剩下的引脚按外围支路分为使能、对地设定电阻和串联 RC 补偿，可省略。
+    let enable, setting, compensation;
+    for (const net of remaining) {
+        const pullUp = across('R', net, vin);
+        const pullDown = across('R', net, gnd);
+        const directDrive = across('V', net, gnd);
+        const outside = partsAt(net).filter(part => !ports.has(other(part, net)));
+        const driver = outside.find(part => part.kind === 'R' && across('V', other(part, net), gnd));
+        const rc = outside.find(part => {
+            const node = other(part, net);
+            return node !== output && node !== afterInductor &&
+                (part.kind === 'C' && across('R', node, gnd) || part.kind === 'R' && across('C', node, gnd));
+        });
+        if (pullUp || directDrive || driver || !partsAt(net).length) {
+            if (enable) return;
+            const driveNet = driver ? other(driver, net) : net;
+            enable = { net, pullUp, pullDown, driver, driveNet, source: across('V', driveNet, gnd) };
+        } else if (rc) {
+            if (compensation) return;
+            const node = other(rc, net);
+            compensation = { net, node, first: rc, second: across(rc.kind === 'C' ? 'R' : 'C', node, gnd),
+                parallel: across('C', net, gnd) };
+        } else if (pullDown) {
+            if (setting) return;
+            setting = { net, resistor: pullDown };
+        } else {
+            return;
+        }
+    }
+    const drawn = [...inputParts, ...outputParts, bootstrap, diode, inductor, seriesLoss, feedbackHigh, feedbackLow,
+        setting?.resistor, compensation?.first, compensation?.second, compensation?.parallel,
+        enable?.pullUp, enable?.pullDown, enable?.driver, enable?.source].filter(Boolean);
+    if (!inputParts.length || drawn.length !== components.length || new Set(drawn).size !== components.length) return;
+    return { ports, gnd, vin, sw, bst, fb, output, afterInductor, inputParts, outputParts, bootstrap, diode, inductor,
+        seriesLoss, feedbackHigh, feedbackLow, enable, setting, compensation };
+}
+
+function layoutBuck(instance, circuit) {
+    const { ports, gnd, vin, sw, bst, fb, output, afterInductor, inputParts, outputParts, bootstrap, diode, inductor,
+        seriesLoss, feedbackHigh, feedbackLow, enable, setting, compensation } = circuit;
+    const en = enable?.net, freq = setting?.net, comp = compensation?.net;
+
+    const canvas = createCanvas();
+    const powerY = 112, enableY = 202, frequencyY = 268, bootstrapY = 28, feedbackY = 204, compensationY = 274;
+    const groundY = 500;
+    const groundColumns = new Set();
+
+    function connect(part, firstNet, x1, y1, x2, y2) {
+        const horizontal = y1 === y2;
+        const firstPin = part.n1 === firstNet ? 1 : 2;
+        const angle = (horizontal ? 0 : 90) + (firstPin === 1 ? 0 : 180);
+        const point = canvas.add(part.name, part.kind, part.value, (x1 + x2) / 2, (y1 + y2) / 2, angle);
+        const start = canvas.pin(point, firstPin);
+        const end = canvas.pin(point, 3 - firstPin);
+        canvas.segment(x1, y1, horizontal ? start.x : x1, horizontal ? y1 : start.y);
+        canvas.segment(horizontal ? end.x : x2, horizontal ? y2 : end.y, x2, y2);
+    }
+
+    function drop(part, net, x, y) {
+        connect(part, net, x, y, x, groundY);
+        groundColumns.add(x);
+    }
+
+    function drawShunts(parts, net, startX) {
+        let x = startX;
+        return parts.map(part => {
+            const column = x;
+            drop(part, net, column, powerY);
+            x += Math.max(112, textWidth(`${part.name} ${part.value}`) + 52);
+            return column;
+        });
+    }
+
+    function mark(net, x, y, junction = false) {
+        canvas.node(net, x, y, { dot: false, forceLabel: true, labelOffsetY: 22 });
+        if (junction) canvas.dot(x, y);
+    }
+
+    const inputColumns = drawShunts(inputParts, vin, 0);
+    const lastInput = inputParts.at(-1);
+    const inputClearance = Math.max(112, textWidth(`${lastInput.name} ${lastInput.value}`) + 52);
+    const enableLead = enable?.driver ? 221 : enable?.source ? 112 : 0;
+    const enableInset = 216;
+    const left = inputColumns.at(-1) + inputClearance + (enable ? enableInset : setting ? 58 : 0) + enableLead;
+    const right = left + 174;
+    const chipTop = 0, chipBottom = 316;
+    const cx = (left + right) / 2, cy = (chipTop + chipBottom) / 2;
+    const pins = [
+        [vin, left, powerY], [en, left, enableY], [freq, left, frequencyY],
+        [bst, right, bootstrapY], [sw, right, powerY], [fb, right, feedbackY], [comp, right, compensationY],
+        [gnd, cx, chipBottom]
+    ].filter(([net]) => net !== undefined).map(([net, x, y]) => ({ ...ports.get(net), x: x - cx, y: y - cy }));
+    canvas.add(instance.name, instance.kind, instance.value, cx, cy, 0, {
+        bodyWidth: right - left, bodyHeight: chipBottom - chipTop, pins,
+        labelX: 0, labelY: chipTop - cy - 12, labelAnchor: 'middle'
+    });
+
+    const enX = left - enableInset, freqX = left - 58;
+    const inputTaps = [...inputColumns, ...(enable?.pullUp ? [enX] : []), left];
+    canvas.path(inputTaps.map(x => [x, powerY]));
+    for (const x of inputTaps.slice(1, -1)) canvas.dot(x, powerY);
+    mark(vin, 0, powerY);
+    if (enable) {
+        if (enable.pullUp) connect(enable.pullUp, vin, enX, powerY, enX, enableY);
+        if (enable.pullDown) drop(enable.pullDown, en, enX, enableY);
+        if (enable.driver) {
+            const sourceX = enX - enableLead;
+            drop(enable.source, enable.driveNet, sourceX, enableY);
+            connect(enable.driver, enable.driveNet, sourceX, enableY, enX, enableY);
+            mark(enable.driveNet, sourceX, enableY);
+        } else if (enable.source) {
+            const sourceX = enX - enableLead;
+            drop(enable.source, en, sourceX, enableY);
+            canvas.segment(sourceX, enableY, enX, enableY);
+        }
+        const enableBranches = [enable.pullUp, enable.pullDown, enable.source].filter(Boolean).length;
+        const enableTap = enableBranches ? enX : left - 20;
+        canvas.segment(enableTap, enableY, left, enableY);
+        mark(en, enableTap, enableY, enableBranches > 1);
+    }
+    if (setting) {
+        canvas.segment(freqX, frequencyY, left, frequencyY);
+        drop(setting.resistor, freq, freqX, frequencyY);
+        mark(freq, freqX, frequencyY);
+    }
+
+    const bstX = right + 94, swX = right + 234;
+    canvas.segment(right, bootstrapY, bstX, bootstrapY);
+    connect(bootstrap, bst, bstX, bootstrapY, bstX, powerY);
+    canvas.path([[right, powerY], [bstX, powerY], [swX, powerY]]);
+    canvas.dot(bstX, powerY);
+    drop(diode, sw, swX, powerY);
+    mark(bst, bstX, bootstrapY);
+    mark(sw, swX, powerY, true);
+    const inductorEnd = swX + Math.max(170, textWidth(`${inductor.name} ${inductor.value}`) + 40);
+    connect(inductor, sw, swX, powerY, inductorEnd, powerY);
+    const outputStart = seriesLoss ? inductorEnd + Math.max(160, textWidth(`${seriesLoss.name} ${seriesLoss.value}`) + 40) : inductorEnd;
+    if (seriesLoss) {
+        mark(afterInductor, inductorEnd, powerY);
+        connect(seriesLoss, afterInductor, inductorEnd, powerY, outputStart, powerY);
+    }
+    const feedbackX = outputStart + 106;
+    canvas.segment(outputStart, powerY, feedbackX, powerY);
+    connect(feedbackHigh, output, feedbackX, powerY, feedbackX, feedbackY);
+    canvas.segment(right, feedbackY, feedbackX, feedbackY);
+    drop(feedbackLow, fb, feedbackX, feedbackY);
+    mark(fb, feedbackX, feedbackY, true);
+    const outputTaps = [feedbackX, ...drawShunts(outputParts, output, feedbackX + 129)];
+    canvas.path(outputTaps.map(x => [x, powerY]));
+    for (const x of outputTaps.slice(0, -1)) canvas.dot(x, powerY);
+    mark(output, outputTaps.at(-1), powerY);
+
+    if (compensation) {
+        const compX = right + 92, compMiddleY = 386;
+        canvas.segment(right, compensationY, compX, compensationY);
+        connect(compensation.first, comp, compX, compensationY, compX, compMiddleY);
+        drop(compensation.second, compensation.node, compX, compMiddleY);
+        mark(comp, compX, compensationY, Boolean(compensation.parallel));
+        mark(compensation.node, compX, compMiddleY);
+        if (compensation.parallel) {
+            const extraX = compX + 215;
+            canvas.segment(compX, compensationY, extraX, compensationY);
+            drop(compensation.parallel, comp, extraX, compensationY);
+        }
+    }
+    canvas.segment(cx, chipBottom, cx, groundY);
+    groundColumns.add(cx);
+    const span = [...groundColumns].sort((a, b) => a - b);
+    canvas.path(span.map(x => [x, groundY]));
+    for (const x of span.slice(1, -1)) canvas.dot(x, groundY);
+    const block = canvas.finish({
+        ground: { x: cx, y: groundY }, top: { x: 0, y: powerY }, bottomSpan: [span[0], span.at(-1)]
+    });
+    block.hideTopLabel = true;
+    return block;
+}
+
+function drawSubcircuit(canvas, instance, taps, lastTrackY) {
+    const groups = new Map();
+    for (const [index, name] of instance.pinNames.entries()) {
+        const net = instance.nodes[index];
+        if (!groups.has(net)) groups.set(net, { net, tap: taps.get(net), pins: [] });
+        groups.get(net).pins.push({ name, net });
+    }
+    const ordered = [...groups.values()].sort((a, b) => (a.tap?.x ?? Infinity) - (b.tap?.x ?? Infinity));
+    const wired = ordered.filter(group => group.tap);
+    const bodyHeight = 44;
+    let bodyWidth = 0;
+    for (const { pins, net, tap } of ordered) {
+        for (const pin of pins) {
+            const width = Math.max(42, textWidth(pin.name) + 16, tap ? 0 : textWidth(net) + 24);
+            pin.x = bodyWidth + width / 2;
+            pin.y = bodyHeight / 2;
+            bodyWidth += width;
+        }
+    }
+    const firstX = wired[0]?.tap.x ?? 0, lastX = wired.at(-1)?.tap.x ?? bodyWidth;
+    const cx = Math.round((firstX + lastX) / 2);
+    const bottomY = lastTrackY - 48 - Math.max(0, wired.length - 1) * 18 - 32;
+    const pins = ordered.flatMap(group => group.pins);
+    // 引脚出线与外围节点干线错开半格，经过其他走线时不会重合成短路。
+    for (const pin of pins) pin.x = Math.round(pin.x - bodyWidth / 2) + 0.5;
+    canvas.add(instance.name, instance.kind, instance.value, cx, bottomY - bodyHeight / 2, 0, {
+        bodyWidth, bodyHeight, pins, labelX: 0, labelY: -bodyHeight / 2 - 12, labelAnchor: 'middle'
+    });
+
+    function drawPinGroup(group, y) {
+        const pinXs = group.pins.map(pin => cx + pin.x);
+        for (const x of pinXs) canvas.segment(x, bottomY, x, y);
+        const { tap } = group;
+        const xs = tap ? [...pinXs, tap.x].sort((a, b) => a - b) : pinXs;
+        if (xs.length > 1) canvas.segment(xs[0], y, xs.at(-1), y);
+        for (const x of xs.slice(1, -1)) canvas.dot(x, y);
+        if (tap) {
+            canvas.segment(tap.x, y, tap.x, tap.y);
+            if (tap.junction) canvas.dot(tap.x, tap.y);
+        } else {
+            canvas.node(group.net, xs[0] - 10, y, { dot: false, forceLabel: true, labelOffsetY: 16 });
+        }
+    }
+    // 引脚按目标列排列；左转从左到右布线，右转从右到左布线。
+    const turnsLeft = ({ tap, pins }) => tap.x < cx + pins[0].x;
+    const routes = [...wired.filter(turnsLeft), ...wired.filter(group => !turnsLeft(group)).reverse()];
+    routes.forEach((group, index) => drawPinGroup(group, bottomY + 32 + index * 18));
+    for (const group of ordered.filter(group => !group.tap)) drawPinGroup(group, bottomY + 12);
+}
+
+export function layoutLayeredNetwork(parsed, bottom, { nodeLabelsAbove = false, instance } = {}) {
     const { components, nodeOrder } = parsed;
+    const pinNets = new Set(instance?.nodes);
     const sources = components.filter(c => c.kind === 'V' || c.kind === 'I');
     const drivenNodes = new Set(sources.filter(c =>
         (c.kind === 'V' || (sources.length === 1 && c.n1 === bottom)) &&
@@ -199,8 +494,10 @@ export function layoutLayeredNetwork(parsed, bottom, { nodeLabelsAbove = false }
         return slots.map((comp, column) => {
             const x = nextX;
             const layoutGap = column === slots.length - 1 ? gapWidths[index] : 0;
-            const nodeLabelSpace = column === 0 && visibleName(nodes[index]) ? textWidth(nodes[index]) + 28 : 0;
-            nextX += Math.max(comp ? columnLabelSpace(comp) + 32 : 32, layoutGap, nodeLabelSpace);
+            const nodeLabelSpace = column === 0 && (pinNets.has(nodes[index]) || visibleName(nodes[index]))
+                ? textWidth(nodes[index]) + 28 : 0;
+            const width = Math.max(comp ? columnLabelSpace(comp) + 32 : 32, layoutGap, nodeLabelSpace);
+            nextX += instance ? Math.ceil(width) : width;
             return { comp, x };
         });
     });
@@ -209,6 +506,7 @@ export function layoutLayeredNetwork(parsed, bottom, { nodeLabelsAbove = false }
     const trackSpans = [];
     const trunks = new Map();
     const directPorts = new Map();
+    const taps = new Map();
     for (const { left, right, branches } of groups) {
         const xLeft = columnsByNode[left].at(-1).x;
         const xRight = columnsByNode[right][0].x;
@@ -237,9 +535,10 @@ export function layoutLayeredNetwork(parsed, bottom, { nodeLabelsAbove = false }
     }
 
     const groundColumns = columnsByNode.flat().filter(({ comp }) => comp);
-    const minColumn = groundColumns[0].x, maxColumn = groundColumns.at(-1).x;
+    const minColumn = groundColumns[0]?.x ?? 0, maxColumn = groundColumns.at(-1)?.x ?? 0;
     const centerY = (nodeRowY + groundY) / 2;
     for (const [index, columns] of columnsByNode.entries()) {
+        const node = nodes[index];
         const min = columns[0].x, max = columns.at(-1).x;
         if (max > min) canvas.segment(min, nodeRowY, max, nodeRowY);
         let labelY = nodeRowY;
@@ -253,6 +552,10 @@ export function layoutLayeredNetwork(parsed, bottom, { nodeLabelsAbove = false }
             }
             let degree = Number(Boolean(comp)) + Number(x > min) + Number(x < max) + (directPorts.get(x) ?? 0);
             const rows = trunks.get(x);
+            if (x === min && pinNets.has(node)) {
+                taps.set(node, { x, y: rows ? Math.min(...rows) : nodeRowY,
+                    junction: rows ? rows.length > 1 || degree > 0 : degree > 1 });
+            }
             if (rows) {
                 const highest = Math.min(...rows);
                 const lowest = degree ? nodeRowY : Math.max(...rows);
@@ -263,15 +566,35 @@ export function layoutLayeredNetwork(parsed, bottom, { nodeLabelsAbove = false }
             }
             if (degree > 2) canvas.dot(x, nodeRowY);
         }
-        canvas.node(nodes[index], min, labelY, { dot: false, labelOffsetY: nodeLabelsAbove ? -10 : 22 });
+        canvas.node(node, min, labelY, {
+            dot: false, labelOffsetY: nodeLabelsAbove ? -10 : 22,
+            ...(pinNets.has(node) ? { forceLabel: true } : {})
+        });
     }
 
     if (minColumn !== maxColumn) canvas.segment(minColumn, groundY, maxColumn, groundY);
-    const groundX = (minColumn + maxColumn) / 2;
+    const ground = { x: (minColumn + maxColumn) / 2, y: groundY };
+    let bottomSpan = [minColumn, maxColumn];
+    if (instance) {
+        if (pinNets.has(bottom)) {
+            const returnX = -50;
+            if (groundColumns.length) {
+                canvas.segment(returnX, groundY, minColumn, groundY);
+                if (minColumn !== maxColumn) canvas.dot(minColumn, groundY);
+                bottomSpan = [returnX, maxColumn];
+            } else {
+                ground.x = returnX;
+                ground.y = nodeRowY + 42;
+                bottomSpan = [returnX, returnX];
+            }
+            taps.set(bottom, { x: returnX, y: ground.y });
+        }
+        drawSubcircuit(canvas, instance, taps, nodeRowY - trackSpans.length * 54);
+    }
     const block = canvas.finish({
-        ground: { x: groundX, y: groundY },
+        ground,
         top: { x: minColumn, y: nodeRowY },
-        bottomSpan: [minColumn, maxColumn]
+        bottomSpan
     });
     block.hideTopLabel = true;
     return block;
@@ -1195,6 +1518,17 @@ function layoutControlledSwitch(parsed, bottom) {
 }
 
 export function layoutAdvanced(parsed, top, bottom) {
+    const instance = parsed.components.find(component => component.kind === 'X');
+    if (instance) {
+        const components = parsed.components.filter(component => component !== instance);
+        const extra = components.find(component => !twoPinKinds.has(component.kind));
+        if (extra) fail(extra.line, `行为子电路的外围布局暂不支持多端器件 ${extra.name}`);
+        const buck = matchBuck(instance, components, bottom);
+        if (buck) return layoutBuck(instance, buck);
+        const wiredNodes = new Set(components.flatMap(component => component.nodes));
+        const nodeOrder = parsed.nodeOrder.filter(node => wiredNodes.has(node));
+        return layoutLayeredNetwork({ components, nodeOrder }, bottom, { instance });
+    }
     if (parsed.components.some(component => component.kind === 'S')) return layoutControlledSwitch(parsed, bottom);
     const opamp = parsed.components.find(component => component.kind === 'OPAMP');
     if (opamp) return layoutOpampAmplifier(parsed, opamp, bottom);
