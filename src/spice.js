@@ -1,4 +1,4 @@
-import { layoutAdvanced, layoutLayeredNetwork, layoutTwoPinFallback } from './advanced.js';
+import { getDeviceFlowPriority, getNodeFlowPriority, layoutAdvanced, layoutLayeredNetwork, layoutTwoPinFallback } from './advanced.js';
 
 function fail(line, message) {
     throw new SyntaxError(`第 ${line} 行：${message}`);
@@ -441,10 +441,17 @@ function buildTree(parsed, edgeIds, top, bottom) {
         branches.push(branch);
     }
     if (branches.length > 1) {
-        branches.sort((a, b) => Math.min(...a) - Math.min(...b));
+        const ordered = branches.map(branch => {
+            const devices = branch.map(id => components[id]);
+            const priority = devices.some(device => getDeviceFlowPriority(device, bottom) < 0) ? -1
+                : Number(devices.some(device => getDeviceFlowPriority(device, bottom) > 0 ||
+                    [device.n1, device.n2].some(node => node !== top && node !== bottom && getNodeFlowPriority(node) > 0)));
+            return { branch, priority, first: Math.min(...branch) };
+        });
+        ordered.sort((a, b) => a.priority - b.priority || a.first - b.first);
         return {
             type: 'parallel', top, bottom,
-            children: branches.map(branch => buildTree(parsed, branch, top, bottom))
+            children: ordered.map(({ branch }) => buildTree(parsed, branch, top, bottom))
         };
     }
 

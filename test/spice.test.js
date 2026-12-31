@@ -392,13 +392,16 @@ X1 in vn out OPAMP AOL=100k GBW=10Meg
     const inputPinX = points.X1.cx - 52;
     const plusWire = layout.wires.find(([x1, y1, x2, y2]) =>
         x1 === points.V1.cx && x2 === inputPinX && y1 === y2);
-    assert.ok(plusWire && plusWire[1] > points.X1.cy);
+    assert.ok(plusWire && plusWire[1] < points.X1.cy);
     const minusWire = layout.wires.find(([x1, y1, x2, y2]) =>
-        x1 > points.R1.cx && x2 === inputPinX && y1 === y2);
-    assert.ok(minusWire && minusWire[1] < points.X1.cy);
+        x1 === points.R1.cx && x2 === inputPinX && y1 === y2);
+    assert.ok(minusWire && minusWire[1] > points.X1.cy);
     assert.equal(points.V1.cx, Math.min(...layout.components.map(c => c.cx)));
+    assert.ok(layout.wires.every(([x1, , x2]) => x1 >= points.V1.cx && x2 >= points.V1.cx));
     assert.ok(layout.wires.some(([x1, y1, x2, y2]) =>
-        x1 < points.V1.cx && x2 === x1 && y1 === minusWire[1] && y2 === layout.ground.y));
+        x1 === points.R1.cx && x2 === x1 && y1 > points.R1.cy && y2 === layout.ground.y));
+    assert.ok(points.R2.cy > minusWire[1]);
+    assert.match(renderCircuit(source), /data-kind="OPAMP" transform="rotate\(0\) scale\(1 -1\)"/);
     const differentValues = source.replace('params: AOL=100k GBW=10Meg ROUT=10', 'AOL = 200k GBW = 20Meg ROUT = 20')
         .replace('OPAMP AOL=100k GBW=10Meg\n', 'OPAMP params: AOL = 300k\n+ GBW=30Meg\n');
     assert.deepEqual(parseCircuit(differentValues).layout, layout);
@@ -412,6 +415,12 @@ X1 in vn out OPAMP AOL=100k GBW=10Meg
         netlist.components.find(c => c.name === 'X1'));
     assert.match(renderCircuit(directOutput), />X1 OPAMP<\/tspan>/);
     assert.match(renderCircuit(directOutput), />V1 PULSE<\/tspan>/);
+    const loadedLayout = parseCircuit(directOutput.replace('.control', 'RL out 0 10k\n.control')).layout;
+    const load = loadedLayout.components.find(c => c.name === 'RL');
+    const feedback = loadedLayout.components.find(c => c.name === 'R2');
+    assert.ok(loadedLayout.dots.some(([x, y]) => x === load.cx && y === feedback.cy));
+    assert.ok(loadedLayout.wires.some(([x1, y1, x2, y2]) =>
+        x1 === load.cx && x2 === x1 && y1 === feedback.cy && y2 === load.cy - 26));
     assert.throws(() => parseCircuit(directOutput.replace('C1 n2 0', 'C1 n2 vp')), /不符合.*单极点/);
 });
 
@@ -466,9 +475,9 @@ test('元器件图符采用 KiCad 默认几何风格', () => {
     assert.match(svg, /fill="#F5F4EF"/);
 });
 
-test('verify.md 中的 SPICE 电路全部可以正常渲染', () => {
-    const source = readFileSync(new URL('../verify.md', import.meta.url), 'utf8');
-    const blocks = [...source.matchAll(/```spice\n([\s\S]*?)```/g)].map(match => match[1]);
+test('spice.md 中的 SPICE 电路全部可以正常渲染', () => {
+    const source = readFileSync(new URL('../spice.md', import.meta.url), 'utf8');
+    const blocks = [...source.matchAll(/^```spice[ \t]*\r?\n([\s\S]*?)^```[ \t]*$/gm)].map(match => match[1]);
     assert.ok(blocks.length >= 10);
     for (const block of blocks) {
         const svg = renderCircuit(block);
@@ -478,27 +487,61 @@ test('verify.md 中的 SPICE 电路全部可以正常渲染', () => {
         const { layout } = parseCircuit(block);
         assert.deepEqual(labels, layout.components.map(({ name, kind, value }) =>
             escapeXml(kind === 'OPAMP' ? value : `${name} ${value}`)));
+        if (/Design a non-inverting amplifier|Observe the step response of a non-inverting amplifier/.test(block)) {
+            const input = layout.components.find(c => c.name === 'V1');
+            assert.equal(input.cx, Math.min(...layout.components.map(c => c.cx)));
+            assert.match(svg, /data-kind="OPAMP" transform="rotate\(0\) scale\(1 -1\)"/);
+        }
     }
-    const rlc = renderCircuit(blocks.find(block => block.includes('# Series RLC resonance')));
+});
+
+test('RLC 和专用布局保留原有标注与符号', () => {
+    const rlc = renderCircuit('V1 in 0 AC 1\nL1 in n1 10m\nC1 n1 out 100n\nR1 out 0 100');
     assert.match(rlc, />V1 AC 1 V<\/tspan>/);
     assert.match(rlc, />L1 10 mH<\/tspan>/);
     assert.match(rlc, />C1 100 nF<\/tspan>/);
     assert.match(rlc, />R1 100 Ω<\/tspan>/);
-    const bridge = parseCircuit(blocks[6]);
+    const bridge = parseCircuit(`V1 acp acn SIN(0 12 50)
+Rref acn 0 100Meg
+D1 acp out DRECT
+D2 acn out DRECT
+D3 0 acp DRECT
+D4 0 acn DRECT
+C1 out 0 470u
+R1 out 0 1k`);
     assert.equal(bridge.layout.components.filter(c => c.kind === 'D').length, 4);
     assert.ok(bridge.layout.components.filter(c => c.kind === 'D').every(c => c.angle % 90 !== 0));
-    const bjt = parseCircuit(blocks[7]);
+    const transistor = `VCC vcc 0 12
+V1 in 0 SIN(0 10m 1k)
+CIN in b 10u
+R1 vcc b 47k
+R2 b 0 10k
+RC vcc c 3.3k
+RE e 0 1k
+Q1 c b e QN
+COUT c out 10u
+RL out 0 10k`;
+    const bjt = parseCircuit(transistor);
     assert.equal(bjt.layout.components.find(c => c.name === 'Q1').kind, 'NPN');
     assert.equal(bjt.layout.labels.filter(label => label.text === 'vcc').length, 1);
-    const mos = parseCircuit(blocks[8]);
+    const mos = parseCircuit(transistor.replaceAll('vcc', 'vdd').replace('Q1 c b e QN', 'M1 c b e e MN'));
     assert.equal(mos.layout.components.find(c => c.name === 'M1').kind, 'NMOS');
     assert.equal(mos.layout.labels.filter(label => label.text === 'vdd').length, 1);
-    const controlled = parseCircuit(blocks[9]);
-    assert.equal(parseCircuit(blocks[5]).comments[0], 'RC low pass filter');
-    assert.equal(parseCircuit(blocks[5]).layout.captions[0].text, 'RC low pass filter');
-    assert.match(renderCircuit(blocks[5]), />RC low pass filter<\/text>/);
+    const controlledSource = `V1 in 0 AC 1
+RIN in inv 10k
+RF out inv 100k
+E1 raw 0 0 inv 100k
+RP raw pole 1k
+CP pole 0 15.915u
+E2 out 0 pole 0 1
+RL out 0 10k`;
+    const controlled = parseCircuit(controlledSource);
+    const filter = '# RC low pass filter\nV1 in 0 AC 1\nR1 in out 1k\nC1 out 0 100n';
+    assert.equal(parseCircuit(filter).comments[0], 'RC low pass filter');
+    assert.equal(parseCircuit(filter).layout.captions[0].text, 'RC low pass filter');
+    assert.match(renderCircuit(filter), />RC low pass filter<\/text>/);
     assert.deepEqual(controlled.layout.components.filter(c => c.kind === 'OPAMP').map(c => c.name), ['OPAMP']);
-    assert.deepEqual(buildNetlist(blocks[9]).components.map(c => c.name), ['V1', 'RIN', 'RF', 'E1', 'RP', 'CP', 'E2', 'RL']);
+    assert.deepEqual(buildNetlist(controlledSource).components.map(c => c.name), ['V1', 'RIN', 'RF', 'E1', 'RP', 'CP', 'E2', 'RL']);
 });
 
 test('两节点超节点的浮置电压源水平跨接，节点标签位于支路上方', () => {
@@ -607,7 +650,24 @@ I2  0   V2  DC 3
     assert.doesNotMatch(renderCircuit(source), />Resistors<\/text>/);
 });
 
-test('共用同一对节点的电流源与电阻从左到右保留网表顺序', () => {
+test('二端布局优先将输入源放在左侧、输出负载放在右侧', () => {
+    const cases = [
+        // 行列布局：先写输出，仍按输入、输出排布。
+        ['Cload out 0 100n\nR1 in out 1k\nV1 in 0 5', ['V1', 'R1', 'Cload']],
+        // 无专用节点名时，唯一接地电压源也优先放左侧。
+        ['R2 z 0 2k\nR1 a z 1k\nV1 a 0 5', ['V1', 'R1', 'R2']],
+        // 共用一对节点的支路，有明确的源和负载时也按角色排列。
+        ['Rload a 0 1k\nR1 a 0 2k\nV1 a 0 5', ['V1', 'R1', 'Rload']],
+        // 多层串并联布局：电源支路不受元件声明顺序影响。
+        ['Rload out 0 1k\nC1 mid out 100n\nR1 a mid 1k\nV1 a 0 5', ['V1', 'R1', 'C1', 'Rload']]
+    ];
+    for (const [source, expected] of cases) {
+        const { layout } = parseCircuit(source);
+        assert.deepEqual([...layout.components].sort((a, b) => a.cx - b.cx).map(c => c.name), expected);
+    }
+});
+
+test('共用同一对节点时，未明确的支路保持网表顺序', () => {
     const { layout } = parseCircuit(`I1   0   vo  DC 8
 R1   vo  0   10
 R2   vo  0   20

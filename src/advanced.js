@@ -98,7 +98,7 @@ function createCanvas() {
             const half = halfLength(point.kind);
             local = name === '1' || name === 1 ? [-half, 0] : [half, 0];
         }
-        const [dx, dy] = rotate(local[0], local[1], angle);
+        const [dx, dy] = rotate(local[0], point.flipY ? -local[1] : local[1], angle);
         return { x: point.cx + dx, y: point.cy + dy };
     }
     function finish({ ground, top, bottomSpan, topSpan }) {
@@ -140,9 +140,26 @@ function requireComponent(line, component, description) {
     return component;
 }
 
+export function getNodeFlowPriority(node) {
+    const name = node.replace(/^\/+/, '');
+    if (/^(?:v?in(?:put)?|src|source)(?:$|[\d_+.-])/i.test(name)) return -1;
+    if (/^(?:v?out(?:put)?|vo|load)(?:$|[\d_+.-])/i.test(name)) return 1;
+    return 0;
+}
+
+export function getDeviceFlowPriority(component, bottom) {
+    if (component.kind === 'V' || (component.kind === 'I' && component.n1 === bottom)) return -1;
+    return /^[RCL](?:load|l)(?:$|[\d_])/i.test(component.name) ? 1 : 0;
+}
+
 export function layoutLayeredNetwork(parsed, bottom, { nodeLabelsAbove = false } = {}) {
     const { components, nodeOrder } = parsed;
-    const nodes = nodeOrder.filter(node => node !== bottom);
+    const sources = components.filter(c => c.kind === 'V' || c.kind === 'I');
+    const drivenNodes = new Set(sources.filter(c =>
+        (c.kind === 'V' || (sources.length === 1 && c.n1 === bottom)) &&
+        (c.n1 === bottom) !== (c.n2 === bottom)).map(c => c.n1 === bottom ? c.n2 : c.n1));
+    const nodePriority = node => getNodeFlowPriority(node) || (drivenNodes.size === 1 && drivenNodes.has(node) ? -1 : 0);
+    const nodes = nodeOrder.filter(node => node !== bottom).sort((a, b) => nodePriority(a) - nodePriority(b));
     const nodeIndex = new Map(nodes.map((node, index) => [node, index]));
     const groundBranches = nodes.map(() => []);
     const pairs = new Map();
@@ -170,6 +187,12 @@ export function layoutLayeredNetwork(parsed, bottom, { nodeLabelsAbove = false }
     const columnLabelSpace = comp => labelGap(comp.kind) + labelWidth(comp);
     let nextX = 0;
     const columnsByNode = groundBranches.map((branches, index) => {
+        const branchPriority = component => {
+            // 多节点电路中，未标明用途的电流源可能是负载或控制支路，保持原列顺序。
+            if (component.kind === 'I' && nodes.length > 1 && nodePriority(nodes[index]) >= 0) return 0;
+            return getDeviceFlowPriority(component, bottom);
+        };
+        branches.sort((a, b) => branchPriority(a) - branchPriority(b));
         // 无对地支路的节点也占一列，只作为水平支路的接点。
         const slots = branches.length ? branches : [null];
         return slots.map((comp, column) => {
@@ -652,7 +675,7 @@ function layoutOpampAmplifier(parsed, opamp, bottom) {
     const groundY = 500 + (inputs.length - 1) * inputSpacing;
     const opX = 400 + extraWidth, opY = 205;
     const op = canvas.add(opamp.name, 'OPAMP', isInstance ? `${opamp.name} ${opamp.model}` : 'OPAMP', opX, opY, 0,
-        { labelX: 0, labelY: -44, labelAnchor: 'middle' });
+        { labelX: 0, labelY: -44, labelAnchor: 'middle', ...(nonInverting ? { flipY: true } : {}) });
     const invPin = canvas.pin(op, 'IN-'), plusPin = canvas.pin(op, 'IN+'), outPin = canvas.pin(op, 'OUT');
     const rowY = invPin.y;
     const invX = 285 + extraWidth;
@@ -689,8 +712,7 @@ function layoutOpampAmplifier(parsed, opamp, bottom) {
             if (index < inputs.length - 1) canvas.dot(invX, y);
         }
     }
-    let groundX = nonInverting ? vx : plusPin.x;
-    const groundStart = nonInverting ? vx - 25 : leftX;
+    let groundX = plusPin.x;
     if (plusInput) {
         const plusY = plusPin.y;
         const dividerX = plusPin.x - 56;
@@ -709,13 +731,15 @@ function layoutOpampAmplifier(parsed, opamp, bottom) {
         canvas.node(invNode, invX, rowY, { labelOffsetY: -10, dot: false });
         groundX = dividerX;
     } else if (nonInverting) {
-        // 接地分压电阻沿反相输入线水平放置，左端从输入源外侧绕到地母线。
+        // 同相输入在上方，反相端的分压电阻可从下方直接接地。
         const { component: resistor } = inputs[0].path[0];
-        const rinPoint = canvas.add(resistor.name, 'R', resistor.value, (groundStart + invX) / 2, rowY, 0);
+        const dividerX = 210;
+        const rinPoint = canvas.add(resistor.name, 'R', resistor.value, dividerX, (rowY + groundY) / 2, 90);
         const rin1 = canvas.pin(rinPoint, '1'), rin2 = canvas.pin(rinPoint, '2');
         canvas.segment(vx, inputY, plusPin.x, plusPin.y);
-        canvas.path([[rin1.x, rowY], [groundStart, rowY], [groundStart, groundY]]);
-        canvas.segment(rin2.x, rowY, invPin.x, invPin.y);
+        canvas.path([[rin1.x, rin1.y], [dividerX, rowY], [invPin.x, invPin.y]]);
+        canvas.segment(rin2.x, rin2.y, dividerX, groundY);
+        groundX = dividerX;
     } else {
         if (inputs.length > 1) {
             canvas.segment(invX, rowY, invX, rowY + (inputs.length - 1) * inputSpacing);
@@ -726,7 +750,7 @@ function layoutOpampAmplifier(parsed, opamp, bottom) {
     canvas.dot(invX, rowY);
 
     // 并联反馈元件各占一行，两端连接到同一对竖直母线。
-    const fbY = 90;
+    const fbY = nonInverting ? 315 : 90;
     const outX = opX + 200, outY = outPin.y;
     const topFeedbackY = fbY - (feedback.length - 1) * 54;
     canvas.segment(invX, rowY, invX, topFeedbackY);
@@ -748,14 +772,15 @@ function layoutOpampAmplifier(parsed, opamp, bottom) {
     if (rl) {
         const rlPoint = canvas.add(rl.name, 'R', rl.value, outX, (outY + groundY) / 2, 90);
         const rl1 = canvas.pin(rlPoint, '1'), rl2 = canvas.pin(rlPoint, '2');
-        canvas.path([[outX, outY], [outX, rl1.y]]);
+        canvas.segment(outX, nonInverting ? fbY : outY, outX, rl1.y);
         canvas.path([[rl2.x, rl2.y], [outX, groundY]]);
+        if (nonInverting) canvas.dot(outX, fbY);
     }
 
     const groundEnd = rl ? outX : groundX;
-    canvas.segment(groundStart, groundY, groundEnd, groundY);
+    canvas.segment(leftX, groundY, groundEnd, groundY);
     canvas.node(outNode, outX, outY);
-    const block = canvas.finish({ ground: { x: groundX, y: groundY }, top: inNode, bottomSpan: [groundStart, groundEnd], topSpan: [vx, outX] });
+    const block = canvas.finish({ ground: { x: groundX, y: groundY }, top: inNode, bottomSpan: [leftX, groundEnd], topSpan: [vx, outX] });
     if (differential) block.hideTopLabel = true;
     return block;
 }

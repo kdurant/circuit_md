@@ -5920,7 +5920,7 @@ function createCanvas() {
       const half = halfLength(point.kind);
       local = name === "1" || name === 1 ? [-half, 0] : [half, 0];
     }
-    const [dx, dy] = rotate(local[0], local[1], angle);
+    const [dx, dy] = rotate(local[0], point.flipY ? -local[1] : local[1], angle);
     return { x: point.cx + dx, y: point.cy + dy };
   }
   function finish({ ground, top, bottomSpan, topSpan }) {
@@ -5955,9 +5955,22 @@ function requireComponent(line, component, description) {
   if (!component) fail(line, `\u65E0\u6CD5\u8BC6\u522B\u7535\u8DEF\u7ED3\u6784\uFF1A\u7F3A\u5C11${description}`);
   return component;
 }
+function getNodeFlowPriority(node) {
+  const name = node.replace(/^\/+/, "");
+  if (/^(?:v?in(?:put)?|src|source)(?:$|[\d_+.-])/i.test(name)) return -1;
+  if (/^(?:v?out(?:put)?|vo|load)(?:$|[\d_+.-])/i.test(name)) return 1;
+  return 0;
+}
+function getDeviceFlowPriority(component, bottom) {
+  if (component.kind === "V" || component.kind === "I" && component.n1 === bottom) return -1;
+  return /^[RCL](?:load|l)(?:$|[\d_])/i.test(component.name) ? 1 : 0;
+}
 function layoutLayeredNetwork(parsed, bottom, { nodeLabelsAbove = false } = {}) {
   const { components, nodeOrder } = parsed;
-  const nodes = nodeOrder.filter((node) => node !== bottom);
+  const sources = components.filter((c) => c.kind === "V" || c.kind === "I");
+  const drivenNodes = new Set(sources.filter((c) => (c.kind === "V" || sources.length === 1 && c.n1 === bottom) && c.n1 === bottom !== (c.n2 === bottom)).map((c) => c.n1 === bottom ? c.n2 : c.n1));
+  const nodePriority = (node) => getNodeFlowPriority(node) || (drivenNodes.size === 1 && drivenNodes.has(node) ? -1 : 0);
+  const nodes = nodeOrder.filter((node) => node !== bottom).sort((a, b) => nodePriority(a) - nodePriority(b));
   const nodeIndex = new Map(nodes.map((node, index) => [node, index]));
   const groundBranches = nodes.map(() => []);
   const pairs = /* @__PURE__ */ new Map();
@@ -5984,6 +5997,11 @@ function layoutLayeredNetwork(parsed, bottom, { nodeLabelsAbove = false } = {}) 
   const columnLabelSpace = (comp) => labelGap(comp.kind) + labelWidth(comp);
   let nextX = 0;
   const columnsByNode = groundBranches.map((branches, index) => {
+    const branchPriority = (component) => {
+      if (component.kind === "I" && nodes.length > 1 && nodePriority(nodes[index]) >= 0) return 0;
+      return getDeviceFlowPriority(component, bottom);
+    };
+    branches.sort((a, b) => branchPriority(a) - branchPriority(b));
     const slots = branches.length ? branches : [null];
     return slots.map((comp, column) => {
       const x = nextX;
@@ -6454,7 +6472,7 @@ function layoutOpampAmplifier(parsed, opamp, bottom) {
     opX,
     opY,
     0,
-    { labelX: 0, labelY: -44, labelAnchor: "middle" }
+    { labelX: 0, labelY: -44, labelAnchor: "middle", ...nonInverting ? { flipY: true } : {} }
   );
   const invPin = canvas.pin(op, "IN-"), plusPin = canvas.pin(op, "IN+"), outPin = canvas.pin(op, "OUT");
   const rowY = invPin.y;
@@ -6491,8 +6509,7 @@ function layoutOpampAmplifier(parsed, opamp, bottom) {
       if (index < inputs.length - 1) canvas.dot(invX, y);
     }
   }
-  let groundX = nonInverting ? vx : plusPin.x;
-  const groundStart = nonInverting ? vx - 25 : leftX;
+  let groundX = plusPin.x;
   if (plusInput) {
     const plusY = plusPin.y;
     const dividerX = plusPin.x - 56;
@@ -6518,11 +6535,13 @@ function layoutOpampAmplifier(parsed, opamp, bottom) {
     groundX = dividerX;
   } else if (nonInverting) {
     const { component: resistor } = inputs[0].path[0];
-    const rinPoint = canvas.add(resistor.name, "R", resistor.value, (groundStart + invX) / 2, rowY, 0);
+    const dividerX = 210;
+    const rinPoint = canvas.add(resistor.name, "R", resistor.value, dividerX, (rowY + groundY) / 2, 90);
     const rin1 = canvas.pin(rinPoint, "1"), rin2 = canvas.pin(rinPoint, "2");
     canvas.segment(vx, inputY, plusPin.x, plusPin.y);
-    canvas.path([[rin1.x, rowY], [groundStart, rowY], [groundStart, groundY]]);
-    canvas.segment(rin2.x, rowY, invPin.x, invPin.y);
+    canvas.path([[rin1.x, rin1.y], [dividerX, rowY], [invPin.x, invPin.y]]);
+    canvas.segment(rin2.x, rin2.y, dividerX, groundY);
+    groundX = dividerX;
   } else {
     if (inputs.length > 1) {
       canvas.segment(invX, rowY, invX, rowY + (inputs.length - 1) * inputSpacing);
@@ -6531,7 +6550,7 @@ function layoutOpampAmplifier(parsed, opamp, bottom) {
     canvas.segment(plusPin.x, plusPin.y, plusPin.x, groundY);
   }
   canvas.dot(invX, rowY);
-  const fbY = 90;
+  const fbY = nonInverting ? 315 : 90;
   const outX = opX + 200, outY = outPin.y;
   const topFeedbackY = fbY - (feedback.length - 1) * 54;
   canvas.segment(invX, rowY, invX, topFeedbackY);
@@ -6551,13 +6570,14 @@ function layoutOpampAmplifier(parsed, opamp, bottom) {
   if (rl) {
     const rlPoint = canvas.add(rl.name, "R", rl.value, outX, (outY + groundY) / 2, 90);
     const rl1 = canvas.pin(rlPoint, "1"), rl2 = canvas.pin(rlPoint, "2");
-    canvas.path([[outX, outY], [outX, rl1.y]]);
+    canvas.segment(outX, nonInverting ? fbY : outY, outX, rl1.y);
     canvas.path([[rl2.x, rl2.y], [outX, groundY]]);
+    if (nonInverting) canvas.dot(outX, fbY);
   }
   const groundEnd = rl ? outX : groundX;
-  canvas.segment(groundStart, groundY, groundEnd, groundY);
+  canvas.segment(leftX, groundY, groundEnd, groundY);
   canvas.node(outNode, outX, outY);
-  const block2 = canvas.finish({ ground: { x: groundX, y: groundY }, top: inNode, bottomSpan: [groundStart, groundEnd], topSpan: [vx, outX] });
+  const block2 = canvas.finish({ ground: { x: groundX, y: groundY }, top: inNode, bottomSpan: [leftX, groundEnd], topSpan: [vx, outX] });
   if (differential) block2.hideTopLabel = true;
   return block2;
 }
@@ -7170,12 +7190,17 @@ function buildTree(parsed, edgeIds, top, bottom) {
     branches.push(branch);
   }
   if (branches.length > 1) {
-    branches.sort((a, b) => Math.min(...a) - Math.min(...b));
+    const ordered = branches.map((branch) => {
+      const devices = branch.map((id) => components[id]);
+      const priority = devices.some((device) => getDeviceFlowPriority(device, bottom) < 0) ? -1 : Number(devices.some((device) => getDeviceFlowPriority(device, bottom) > 0 || [device.n1, device.n2].some((node) => node !== top && node !== bottom && getNodeFlowPriority(node) > 0)));
+      return { branch, priority, first: Math.min(...branch) };
+    });
+    ordered.sort((a, b) => a.priority - b.priority || a.first - b.first);
     return {
       type: "parallel",
       top,
       bottom,
-      children: branches.map((branch) => buildTree(parsed, branch, top, bottom))
+      children: ordered.map(({ branch }) => buildTree(parsed, branch, top, bottom))
     };
   }
   const adjacency = /* @__PURE__ */ new Map();
@@ -7477,7 +7502,8 @@ function drawPoint(point) {
   const { name, kind, value } = point;
   if (name === "GND") return `<path d="M0 0v8.67h8.67L0 17.33L-8.67 8.67H0" stroke="${symbolColor2}"/>`;
   const backdrop = kind === "V" || kind === "I" ? `<ellipse rx="17.33" ry="17.33" fill="${fillColor}" stroke="none"/>` : kind === "E" ? `<path d="M0 -17.33L17.33 0 0 17.33 -17.33 0Z" fill="${fillColor}" stroke="none"/>` : kind === "OPAMP" ? `<path d="M-34.67 -34.67L34.67 0L-34.67 34.67Z" fill="${fillColor}" stroke="none"/>` : "";
-  const shape = `<g stroke="${symbolColor2}" color="${symbolColor2}" fill="none" data-name="${escapeXml(name)}"><g data-kind="${kind}" transform="rotate(${point.angle ?? 90})">${backdrop}${symbols2[kind]}</g></g>`;
+  const transform = `rotate(${point.angle ?? 90})${point.flipY ? " scale(1 -1)" : ""}`;
+  const shape = `<g stroke="${symbolColor2}" color="${symbolColor2}" fill="none" data-name="${escapeXml(name)}"><g data-kind="${kind}" transform="${transform}">${backdrop}${symbols2[kind]}</g></g>`;
   const defaultX = kind === "V" || kind === "I" || kind === "F" ? 23 : kind === "C" ? 19 : kind === "L" ? 12 : kind === "D" ? 15 : 15;
   const labelX = point.labelX ?? defaultX;
   const labelY = point.labelY ?? -4;
