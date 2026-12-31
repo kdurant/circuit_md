@@ -132,6 +132,41 @@ L1 b 0 60m
     assert.match(renderCircuit('V1 in 0 DC 0 AC 1 SIN(0 1 1k)\nR1 in 0 1k'), />V1 SIN · AC 1 V<\/tspan>/);
 });
 
+test('压控开关分开绘制触点回路和脉冲控制支路', () => {
+    const source = `V1 src 0 DC 5
+S1 src n1 ctrl 0 SW1
+R1 n1 out 1k
+C1 out 0 1u
+R2 out 0 10k
+V2 ctrl 0 PULSE(0 1 1m 1n 1n 5m 20m)
+.model SW1 SW(RON=1m ROFF=1G VT=0.5 VH=0)
+.control
+    tran 1u 20m
+    plot v(ctrl)
+    plot v(out)
+.endc
+.end`;
+    const { layout, netlist } = parseCircuit(source);
+    assert.deepEqual(netlist.components.find(c => c.name === 'S1').pins, [
+        { name: '1', net: 'src' }, { name: '2', net: 'n1' },
+        { name: 'C+', net: 'ctrl' }, { name: 'C-', net: 'GND' }
+    ]);
+    const parts = Object.fromEntries(layout.components.map(c => [c.name, c]));
+    assert.deepEqual(Object.keys(parts).sort(), ['C1', 'R1', 'R2', 'S1', 'V1', 'V2']);
+    assert.ok(parts.V1.cx < parts.S1.cx && parts.S1.cx < parts.R1.cx && parts.R1.cx < parts.C1.cx);
+    assert.equal(parts.S1.cy, parts.R1.cy);
+    assert.match(renderCircuit(source), /data-kind="S".*<circle/);
+    assert.match(renderCircuit(source), />S1 SW1<\/tspan>/);
+    const hasControlWire = (sign, endY) => layout.wires.some(([x1, y1, x2, y2]) =>
+        Math.abs(x1 - (parts.S1.cx + sign * 17.33)) < 0.01 && x2 === x1 &&
+        y1 === parts.S1.cy + 42 && endY(y2));
+    assert.ok(hasControlWire(-1, y => y < parts.V2.cy));
+    assert.ok(hasControlWire(1, y => y === layout.ground.y));
+    const opposite = parseCircuit(source.replace('ctrl 0 SW1', '0 ctrl SW1')).layout;
+    assert.ok(opposite.components.find(c => c.name === 'V2').cx > opposite.components.find(c => c.name === 'S1').cx);
+    assert.throws(() => parseCircuit(source.replace('.model SW1 SW', '.model OTHER SW')), /第 2 行.*需要已声明的.*SW1/);
+});
+
 test('F 源通过电压源位号读取控制电流，按输出端顺序绘制箭头', () => {
     const source = `I1 0 v1 DC 20
 R1 v1 0 1
@@ -316,7 +351,11 @@ R4 ref 0 100
     assert.deepEqual(layout.components.map(c => c.name).sort(), ['R1', 'R2', 'R3', 'R4', 'V1', 'X1']);
     assert.deepEqual(layout.labels.map(label => label.text).sort(), ['in', 'out', 'ref', 'src']);
     const points = Object.fromEntries(layout.components.map(c => [c.name, c]));
-    assert.ok(points.R3.cx < points.V1.cx && points.V1.cx < points.R1.cx);
+    assert.equal(points.V1.cx, Math.min(...layout.components.map(c => c.cx)));
+    assert.ok(points.R3.cy > points.R1.cy);
+    const tap = layout.dots.find(([x, y]) => x > points.V1.cx && x < points.R1.cx && y === points.R1.cy);
+    assert.ok(tap && layout.wires.some(([x1, y1, x2, y2]) =>
+        x1 === tap[0] && x2 === x1 && y1 === tap[1] && y2 === points.R3.cy));
     assert.ok(layout.wires.some(([x1, y1, x2, y2]) =>
         Math.abs(x1 - (points.X1.cx - 52)) < 0.01 && x2 < x1 && y1 === y2 && y1 < points.X1.cy));
     assert.ok(layout.wires.some(([x1, y1, x2, y2]) =>
@@ -355,13 +394,25 @@ X1 in vn out OPAMP AOL=100k GBW=10Meg
         x1 === points.V1.cx && x2 === inputPinX && y1 === y2);
     assert.ok(plusWire && plusWire[1] > points.X1.cy);
     const minusWire = layout.wires.find(([x1, y1, x2, y2]) =>
-        x1 === points.R1.cx && x2 === inputPinX && y1 === y2);
+        x1 > points.R1.cx && x2 === inputPinX && y1 === y2);
     assert.ok(minusWire && minusWire[1] < points.X1.cy);
-    assert.ok(layout.wires.some(([x1, , x2, y2]) => x1 === points.R1.cx && x2 === x1 && y2 === layout.ground.y));
+    assert.equal(points.V1.cx, Math.min(...layout.components.map(c => c.cx)));
+    assert.ok(layout.wires.some(([x1, y1, x2, y2]) =>
+        x1 < points.V1.cx && x2 === x1 && y1 === minusWire[1] && y2 === layout.ground.y));
     const differentValues = source.replace('params: AOL=100k GBW=10Meg ROUT=10', 'AOL = 200k GBW = 20Meg ROUT = 20')
         .replace('OPAMP AOL=100k GBW=10Meg\n', 'OPAMP params: AOL = 300k\n+ GBW=30Meg\n');
     assert.deepEqual(parseCircuit(differentValues).layout, layout);
     assert.match(renderCircuit(source), />X1 OPAMP<\/tspan>/);
+
+    const directOutput = source.replace(' GBW=10Meg ROUT=10', ' GBW=10Meg')
+        .replace('E2 n3 0 n2 0 1\n    R2 n3 out {ROUT}', 'E2 out 0 n2 0 1')
+        .replace('DC 0 SIN(0 100m 1k) AC 1', 'PULSE(0 100m 1u 1n 1n 5u 10u)')
+        .replace('X1 in vn out OPAMP AOL=100k GBW=10Meg', 'X1 in vn out OPAMP');
+    assert.deepEqual(parseCircuit(directOutput).netlist.components.find(c => c.name === 'X1'),
+        netlist.components.find(c => c.name === 'X1'));
+    assert.match(renderCircuit(directOutput), />X1 OPAMP<\/tspan>/);
+    assert.match(renderCircuit(directOutput), />V1 PULSE<\/tspan>/);
+    assert.throws(() => parseCircuit(directOutput.replace('C1 n2 0', 'C1 n2 vp')), /不符合.*单极点/);
 });
 
 test('独立 .subckt 渲染内部器件，VSS 以普通端口接到底部母线', () => {

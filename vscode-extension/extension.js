@@ -5813,6 +5813,7 @@ var symbols = {
   V: '<path d="M-34.667 0H-17.333M17.333 0H34.667"/><path d="M-1.733 8.667L-1.733 -8.667"/><path d="M1.733 5.2L1.733 8.667"/><path d="M1.733 -1.733L1.733 1.733"/><path d="M1.733 -8.667L1.733 -5.2"/><circle cx="0" cy="0" r="17.333"/><text x="-13" y="0" text-anchor="middle" dominant-baseline="central" fill="currentColor" stroke="none" font-size="11" font-weight="600">+</text>',
   I: '<path d="M-34.667 0H-17.333M17.333 0H34.667"/><path d="M-1.733 8.667L-1.733 -8.667"/><path d="M1.733 5.2L1.733 8.667"/><path d="M1.733 -1.733L1.733 1.733"/><path d="M1.733 -8.667L1.733 -5.2"/><path d="M-12.133 1.733L-8.667 0L-12.133 -1.733"/><path d="M-8.667 0L-15.6 0"/><circle cx="0" cy="0" r="17.333"/>',
   F: `<path d="M-26 0H-17.333M17.333 0H26M-17.333 0L0 -17.333L17.333 0L0 17.333Z" fill="none" stroke="${symbolColor}" stroke-width="2.6"/><path d="M-11 -1.5H2V-6L11 0L2 6V1.5H-11Z" fill="${symbolColor}" stroke="none"/>`,
+  S: '<path d="M-34.67 0H-15.5M15.5 0H34.67M-11 -1.5L10 -12M-17.33 42V30M17.33 42V30M-21 24H-14M-17.5 20.5V27.5M14 24H21"/><circle cx="-13" cy="0" r="2.5"/><circle cx="13" cy="0" r="2.5"/><rect x="-24" y="18" width="48" height="12"/><path d="M0 -6V18" stroke-dasharray="3 4"/>',
   NPN: '<path d="M-34.667 0H-17.333M17.333 -34.667V-17.333M17.333 17.333V34.667"/><path d="M-17.333 0L4.333 0"/><path d="M4.333 -13L4.333 13" stroke-width="4.2"/><path d="M4.333 -4.333L17.333 -17.333"/><path d="M4.333 4.333L17.333 17.333"/><circle cx="8.667" cy="0" r="19.24"/><path d="M8.667 12.133L12.133 8.667L15.6 15.6L8.667 12.133Z" fill="currentColor"/>',
   PNP: '<path d="M-34.667 0H-17.333M17.333 -34.667V-17.333M17.333 17.333V34.667"/><path d="M-17.333 0L4.333 0"/><path d="M4.333 -13L4.333 13" stroke-width="4.2"/><path d="M4.333 -4.333L17.333 -17.333"/><path d="M4.333 4.333L17.333 17.333"/><circle cx="8.667" cy="0" r="19.24"/><path d="M15.6 12.133L12.133 15.6L8.667 8.667L15.6 12.133Z" fill="currentColor"/>',
   NMOS: '<path d="M-34.667 0H-17.333M17.333 -34.667V-17.333M17.333 17.333V34.667"/><path d="M1.733 -13L1.733 13"/><path d="M1.733 0L-17.333 0"/><path d="M5.2 -15.6L5.2 -8.667"/><path d="M5.2 -3.467L5.2 3.467"/><path d="M5.2 8.667L5.2 15.6"/><path d="M5.2 12.133L22.533 12.133L22.533 -12.133L5.2 -12.133"/><path d="M6.933 0L13.867 -2.6L13.867 2.6L6.933 0Z" fill="currentColor"/><circle cx="11.267" cy="0" r="19.067"/><path d="M17.333 -17.333L17.333 -12.133"/><circle cx="17.333" cy="-12.133" r="1.733" fill="currentColor"/><circle cx="17.333" cy="12.133" r="1.733" fill="currentColor"/><path d="M17.333 17.333L17.333 0L5.2 0"/><path d="M19.933 -2.6L25.133 -2.6"/><path d="M22.533 -2.6L19.933 1.733L25.133 1.733L22.533 -2.6"/>',
@@ -5908,6 +5909,8 @@ function createCanvas() {
     if (point.kind === "E") {
       const offsets = { "N+": [0, -34.67], "N-": [0, 34.67], "C+": [-34.67, -34.67], "C-": [-34.67, 34.67] };
       local = offsets[name];
+    } else if (point.kind === "S") {
+      local = { "1": [-34.67, 0], "2": [34.67, 0], "C+": [-17.33, 42], "C-": [17.33, 42] }[name];
     } else if (point.kind === "OPAMP") {
       local = { "IN-": [-52, -17.33], "IN+": [-52, 17.33], OUT: [52, 0] }[name];
     } else if (transistorKinds.has(point.kind)) {
@@ -6287,7 +6290,7 @@ function layoutVoltageFollower(components, opamp, source, sourceNode, bottom) {
   if (extra) fail(extra.line, `\u7535\u538B\u8DDF\u968F\u5668\u5E03\u5C40\u6682\u4E0D\u652F\u6301\u989D\u5916\u652F\u8DEF ${extra.name}`);
   const canvas = createCanvas();
   const groundY = 460, feedbackY = 90;
-  const sourceX = 250, outputX = 790, referenceX = 70;
+  const sourceX = 70, outputX = 790, referenceX = 420;
   const op = canvas.add(
     opamp.name,
     "OPAMP",
@@ -6305,7 +6308,8 @@ function layoutVoltageFollower(components, opamp, source, sourceNode, bottom) {
     source.value,
     sourceX,
     (inputY + groundY) / 2,
-    sourceAngle(source, sourceNode)
+    sourceAngle(source, sourceNode),
+    reference2 ? { labelX: -23, labelY: -4, labelAnchor: "end" } : {}
   );
   const sourceTop = canvas.pin(sourcePoint, source.n1 === sourceNode ? 1 : 2);
   const sourceBottom = canvas.pin(sourcePoint, source.n1 === sourceNode ? 2 : 1);
@@ -6323,11 +6327,15 @@ function layoutVoltageFollower(components, opamp, source, sourceNode, bottom) {
   } else {
     canvas.segment(sourceX, inputY, plusPin.x, inputY);
   }
-  canvas.node(sourceNode, sourceX, inputY, { labelOffsetY: -12, dot: Boolean(reference2) });
+  canvas.node(sourceNode, sourceX, inputY, { labelOffsetY: -12, dot: false });
   if (reference2) {
-    drawResistor(reference2.upper, referenceX, inputY, sourceX, inputY);
-    drawResistor(reference2.lower, referenceX, inputY, referenceX, groundY);
-    canvas.node(reference2.node, referenceX, inputY, { labelOffsetY: -12, dot: false });
+    const tapX = 172, referenceY = inputY + 110;
+    canvas.segment(tapX, inputY, tapX, referenceY);
+    canvas.dot(tapX, inputY);
+    drawResistor(reference2.upper, tapX, referenceY, referenceX, referenceY);
+    drawResistor(reference2.lower, referenceX, referenceY, referenceX, groundY);
+    canvas.node(reference2.node, referenceX, referenceY, { labelOffsetY: -12, dot: false });
+    if (load) canvas.dot(referenceX, groundY);
   }
   const feedbackX = minusPin.x - 30;
   canvas.path([
@@ -6340,13 +6348,12 @@ function layoutVoltageFollower(components, opamp, source, sourceNode, bottom) {
   ]);
   if (load) drawResistor(load, outputX, outPin.y, outputX, groundY);
   canvas.node(outputNode, outputX, outPin.y, { dot: Boolean(load) });
-  const groundStart = reference2 ? referenceX : sourceX;
-  const groundEnd = load ? outputX : sourceX;
-  if (groundStart !== groundEnd) canvas.segment(groundStart, groundY, groundEnd, groundY);
+  const groundEnd = load ? outputX : reference2 ? referenceX : sourceX;
+  if (sourceX !== groundEnd) canvas.segment(sourceX, groundY, groundEnd, groundY);
   const block2 = canvas.finish({
     ground: { x: sourceX, y: groundY },
     top: { x: sourceX, y: inputY },
-    bottomSpan: [groundStart, groundEnd]
+    bottomSpan: [sourceX, groundEnd]
   });
   block2.hideTopLabel = true;
   return block2;
@@ -6429,7 +6436,7 @@ function layoutOpampAmplifier(parsed, opamp, bottom) {
   }
   const canvas = createCanvas();
   const leftX = 70, inputSpacing = 92;
-  let nextX = nonInverting ? 200 : leftX;
+  let nextX = leftX;
   const inputColumns = inputs.map(({ source }) => {
     const x = nextX;
     nextX += Math.max(120, textWidth(`${source.name} ${source.value}`) + 52);
@@ -6485,6 +6492,7 @@ function layoutOpampAmplifier(parsed, opamp, bottom) {
     }
   }
   let groundX = nonInverting ? vx : plusPin.x;
+  const groundStart = nonInverting ? vx - 25 : leftX;
   if (plusInput) {
     const plusY = plusPin.y;
     const dividerX = plusPin.x - 56;
@@ -6510,11 +6518,11 @@ function layoutOpampAmplifier(parsed, opamp, bottom) {
     groundX = dividerX;
   } else if (nonInverting) {
     const { component: resistor } = inputs[0].path[0];
-    const rinPoint = canvas.add(resistor.name, "R", resistor.value, leftX, (rowY + groundY) / 2, 90);
+    const rinPoint = canvas.add(resistor.name, "R", resistor.value, (groundStart + invX) / 2, rowY, 0);
     const rin1 = canvas.pin(rinPoint, "1"), rin2 = canvas.pin(rinPoint, "2");
     canvas.segment(vx, inputY, plusPin.x, plusPin.y);
-    canvas.path([[rin1.x, rin1.y], [leftX, rowY], [invPin.x, invPin.y]]);
-    canvas.segment(rin2.x, rin2.y, leftX, groundY);
+    canvas.path([[rin1.x, rowY], [groundStart, rowY], [groundStart, groundY]]);
+    canvas.segment(rin2.x, rowY, invPin.x, invPin.y);
   } else {
     if (inputs.length > 1) {
       canvas.segment(invX, rowY, invX, rowY + (inputs.length - 1) * inputSpacing);
@@ -6547,9 +6555,9 @@ function layoutOpampAmplifier(parsed, opamp, bottom) {
     canvas.path([[rl2.x, rl2.y], [outX, groundY]]);
   }
   const groundEnd = rl ? outX : groundX;
-  canvas.segment(leftX, groundY, groundEnd, groundY);
+  canvas.segment(groundStart, groundY, groundEnd, groundY);
   canvas.node(outNode, outX, outY);
-  const block2 = canvas.finish({ ground: { x: groundX, y: groundY }, top: inNode, bottomSpan: [leftX, groundEnd], topSpan: [vx, outX] });
+  const block2 = canvas.finish({ ground: { x: groundX, y: groundY }, top: inNode, bottomSpan: [groundStart, groundEnd], topSpan: [vx, outX] });
   if (differential) block2.hideTopLabel = true;
   return block2;
 }
@@ -6666,7 +6674,92 @@ function centerLabel(canvas, name, x, y) {
 function layoutTwoPinFallback(parsed, bottom) {
   return layoutBridge(parsed, bottom) ?? layoutLayeredNetwork(parsed, bottom);
 }
+function layoutControlledSwitch(parsed, bottom) {
+  const { components } = parsed;
+  const switches = components.filter((c) => c.kind === "S");
+  const [sw] = switches;
+  if (switches.length > 1) fail(switches[1].line, "\u5F53\u524D\u81EA\u52A8\u5E03\u5C40\u4EC5\u652F\u6301\u4E00\u4E2A\u538B\u63A7\u5F00\u5173");
+  const isBetween = (c, a, b) => c.n1 === a && c.n2 === b || c.n1 === b && c.n2 === a;
+  const [contact1, contact2, positive, negative] = sw.nodes;
+  if (positive === bottom === (negative === bottom) || (/* @__PURE__ */ new Set([bottom, contact1, contact2, positive === bottom ? negative : positive])).size !== 4) {
+    fail(sw.line, "\u538B\u63A7\u5F00\u5173\u5E03\u5C40\u9700\u8981\u72EC\u7ACB\u7684\u89E6\u70B9\u8282\u70B9\u4E0E\u5355\u7AEF\u63A5\u5730\u7684\u63A7\u5236\u652F\u8DEF");
+  }
+  const controlNode = positive === bottom ? negative : positive;
+  const sources = components.filter((c) => c.kind === "V");
+  const supply = requireComponent(sw.line, sources.find((c) => isBetween(c, contact1, bottom) || isBetween(c, contact2, bottom)), "\u63A5\u5230\u5F00\u5173\u89E6\u70B9\u7684\u4E3B\u7535\u6E90");
+  const control = requireComponent(sw.line, sources.find((c) => isBetween(c, controlNode, bottom)), "\u63A5\u5230\u5F00\u5173\u63A7\u5236\u7AEF\u7684\u7535\u538B\u6E90");
+  const supplyNode = supply.n1 === bottom ? supply.n2 : supply.n1;
+  const switchedNode = supplyNode === contact1 ? contact2 : contact1;
+  const series = components.find((c) => c.kind === "R" && c.nodes.includes(switchedNode) && !c.nodes.includes(bottom));
+  const outputNode = series ? series.n1 === switchedNode ? series.n2 : series.n1 : switchedNode;
+  if ([supplyNode, controlNode].includes(outputNode)) fail(sw.line, "\u538B\u63A7\u5F00\u5173\u7684\u8F93\u51FA\u5FC5\u987B\u4E0E\u7535\u6E90\u548C\u63A7\u5236\u8282\u70B9\u5206\u5F00");
+  const loads = components.filter((c) => ["R", "C", "L"].includes(c.kind) && isBetween(c, outputNode, bottom));
+  if (!loads.length) fail(sw.line, "\u538B\u63A7\u5F00\u5173\u5E03\u5C40\u9700\u8981\u63A5\u5730\u7684 R/C/L \u8D1F\u8F7D");
+  const used = /* @__PURE__ */ new Set([sw, supply, control, series, ...loads]);
+  const extra = components.find((c) => !used.has(c));
+  if (extra) fail(extra.line, `\u538B\u63A7\u5F00\u5173\u5E03\u5C40\u6682\u4E0D\u652F\u6301\u989D\u5916\u652F\u8DEF ${extra.name}`);
+  const canvas = createCanvas();
+  const rowY = 90, controlY = 230, groundY = 470;
+  const supplyX = 70, switchX = 285, outputX = 600;
+  const controlX = positive === bottom ? 415 : 155;
+  const point = canvas.add(
+    sw.name,
+    sw.kind,
+    sw.value,
+    switchX,
+    rowY,
+    0,
+    { labelX: 0, labelY: -28, labelAnchor: "middle" }
+  );
+  const leftContact = canvas.pin(point, "1"), rightContact = canvas.pin(point, "2");
+  const ctrlPin = canvas.pin(point, positive === bottom ? "C-" : "C+");
+  const groundPin = canvas.pin(point, positive === bottom ? "C+" : "C-");
+  function drawSupply(component, node, x2, y) {
+    const pin1Top = component.n1 === node;
+    const source = canvas.add(component.name, "V", component.value, x2, (y + groundY) / 2, pin1Top ? 90 : 270);
+    canvas.segment(x2, y, x2, canvas.pin(source, pin1Top ? 1 : 2).y);
+    canvas.segment(x2, canvas.pin(source, pin1Top ? 2 : 1).y, x2, groundY);
+    canvas.node(node, x2, y, { labelOffsetY: -12, dot: false });
+  }
+  drawSupply(supply, supplyNode, supplyX, rowY);
+  drawSupply(control, controlNode, controlX, controlY);
+  canvas.segment(supplyX, rowY, leftContact.x, rowY);
+  canvas.path([[ctrlPin.x, ctrlPin.y], [ctrlPin.x, controlY], [controlX, controlY]]);
+  canvas.segment(groundPin.x, groundPin.y, groundPin.x, groundY);
+  if (series) {
+    const resistor = canvas.add(series.name, "R", series.value, (rightContact.x + outputX) / 2, rowY, 0);
+    canvas.segment(rightContact.x, rowY, canvas.pin(resistor, 1).x, rowY);
+    canvas.segment(canvas.pin(resistor, 2).x, rowY, outputX, rowY);
+    canvas.node(switchedNode, rightContact.x + 12, rowY, { labelOffsetY: 22, dot: false });
+  } else {
+    canvas.segment(rightContact.x, rowY, outputX, rowY);
+  }
+  let x = outputX, lastX = outputX;
+  for (const [index, load] of loads.entries()) {
+    const branch = canvas.add(load.name, load.kind, load.value, x, (rowY + groundY) / 2, 90);
+    canvas.segment(x, rowY, x, canvas.pin(branch, 1).y);
+    canvas.segment(x, canvas.pin(branch, 2).y, x, groundY);
+    if (index < loads.length - 1) {
+      canvas.dot(x, rowY);
+      canvas.dot(x, groundY);
+    }
+    lastX = x;
+    x += Math.max(110, textWidth(`${load.name} ${load.value}`) + 48);
+  }
+  if (lastX !== outputX) canvas.segment(outputX, rowY, lastX, rowY);
+  canvas.segment(supplyX, groundY, lastX, groundY);
+  canvas.dot(controlX, groundY);
+  canvas.node(outputNode, outputX, rowY, { labelOffsetY: -12, dot: false });
+  const block2 = canvas.finish({
+    ground: { x: groundPin.x, y: groundY },
+    top: { x: supplyX, y: rowY },
+    bottomSpan: [supplyX, lastX]
+  });
+  block2.hideTopLabel = true;
+  return block2;
+}
 function layoutAdvanced(parsed, top, bottom) {
+  if (parsed.components.some((component) => component.kind === "S")) return layoutControlledSwitch(parsed, bottom);
   const opamp = parsed.components.find((component) => component.kind === "OPAMP");
   if (opamp) return layoutOpampAmplifier(parsed, opamp, bottom);
   const currentControlledSource = parsed.components.find((component) => component.kind === "F");
@@ -6680,7 +6773,7 @@ function layoutAdvanced(parsed, top, bottom) {
 function fail2(line, message) {
   throw new SyntaxError(`\u7B2C ${line} \u884C\uFF1A${message}`);
 }
-var supported = /* @__PURE__ */ new Set(["R", "C", "L", "V", "I", "D", "Q", "M", "E", "F"]);
+var supported = /* @__PURE__ */ new Set(["R", "C", "L", "V", "I", "D", "Q", "M", "E", "F", "S"]);
 var units = { R: "\u03A9", C: "F", L: "H", V: "V", I: "A" };
 var prefixes = { t: "T", g: "G", meg: "M", k: "k", m: "m", u: "\xB5", n: "n", p: "p", f: "f" };
 var ignoredDirectives = /^\.(?:title|end|op|dc|ac|tran|noise|tf|pz|sens|four|meas|measure|model|param|options|option|temp|print|plot|probe|save|nodeset|ic|width|global|func|step|control)\b/i;
@@ -6799,11 +6892,14 @@ function findOpampPorts(subcircuit) {
   const opampPorts = [inputStage.n3, inputStage.n4, outputPort];
   if (components.length === 1 && inputStage.n1 === outputPort) return opampPorts;
   const outputStage = components.find((c) => c !== inputStage && c.type === "E" && c.n2 === "GND" && c.n4 === "GND");
-  if (components.length !== 5 || !outputStage) return;
-  const internalNodes = [inputStage.n1, outputStage.n3, outputStage.n1];
-  if (new Set(internalNodes).size !== 3 || internalNodes.some((node) => node === "GND" || ports.includes(node))) return;
+  if (!outputStage) return;
+  const directOutput = outputStage.n1 === outputPort;
+  if (components.length !== (directOutput ? 4 : 5)) return;
+  const internalNodes = [inputStage.n1, outputStage.n3];
+  if (!directOutput) internalNodes.push(outputStage.n1);
+  if (new Set(internalNodes).size !== internalNodes.length || internalNodes.some((node) => node === "GND" || ports.includes(node))) return;
   const hasBranch = (type, a, b) => components.some((c) => c.type === type && (c.n1 === a && c.n2 === b || c.n1 === b && c.n2 === a));
-  if (hasBranch("R", inputStage.n1, outputStage.n3) && hasBranch("C", outputStage.n3, "GND") && hasBranch("R", outputStage.n1, outputPort)) return opampPorts;
+  if (hasBranch("R", inputStage.n1, outputStage.n3) && hasBranch("C", outputStage.n3, "GND") && (directOutput || hasBranch("R", outputStage.n1, outputPort))) return opampPorts;
 }
 function resolveOpampInstances(components, subcircuit) {
   const instances = components.filter((component) => component.type === "X");
@@ -6817,7 +6913,7 @@ function resolveOpampInstances(components, subcircuit) {
       fail2(instance.line, `${instance.name} \u7684\u8282\u70B9\u6570\u4E0E .subckt ${subcircuit.name} \u7684\u7AEF\u53E3\u6570\u4E0D\u5339\u914D`);
     }
     const opampPorts = findOpampPorts(subcircuit);
-    if (!opampPorts) fail2(instance.line, `${instance.name} \u4E0D\u7B26\u5408\u4E09\u7AEF\u7406\u60F3\u8FD0\u653E\u6216\u5E26\u8F93\u51FA\u7535\u963B\u7684\u5355\u6781\u70B9\u8FD0\u653E\u6A21\u578B`);
+    if (!opampPorts) fail2(instance.line, `${instance.name} \u4E0D\u7B26\u5408\u4E09\u7AEF\u7406\u60F3\u8FD0\u653E\u6216\u5355\u6781\u70B9\u8FD0\u653E\u6A21\u578B`);
     instance.kind = "OPAMP";
     instance.model = subcircuit.name;
     instance.value = subcircuit.name;
@@ -6922,11 +7018,13 @@ function parseNetlist(source) {
       components2.push({ name, kind: "NMOS", type: "M", model, nodes: nodes.slice(0, 3), pinNames: ["D", "G", "S"], n1: nodes[0], n2: nodes[1], n3: nodes[2], value: model, line, order: components2.length });
       continue;
     }
-    if (type === "E") {
-      if (tokens.length < 6) fail2(line, `${name} \u7684\u538B\u63A7\u7535\u538B\u6E90\u8BED\u53E5\u5E94\u4E3A E \u4F4D\u53F7 \u8F93\u51FA\u6B63 \u8F93\u51FA\u8D1F \u63A7\u5236\u6B63 \u63A7\u5236\u8D1F \u589E\u76CA`);
+    if (type === "E" || type === "S") {
+      const switchDevice = type === "S";
+      if (tokens.length < 6) fail2(line, switchDevice ? `${name} \u7684\u538B\u63A7\u5F00\u5173\u8BED\u53E5\u5E94\u4E3A\uFF1A\u4F4D\u53F7 \u89E6\u70B91 \u89E6\u70B92 \u63A7\u5236\u6B63 \u63A7\u5236\u8D1F \u6A21\u578B` : `${name} \u7684\u538B\u63A7\u7535\u538B\u6E90\u8BED\u53E5\u5E94\u4E3A E \u4F4D\u53F7 \u8F93\u51FA\u6B63 \u8F93\u51FA\u8D1F \u63A7\u5236\u6B63 \u63A7\u5236\u8D1F \u589E\u76CA`);
       const nodes = tokens.slice(1, 5).map(normalizePin);
       nodes.forEach(addNode);
-      components2.push({ name, kind: "E", type: "E", nodes, pinNames: ["N+", "N-", "C+", "C-"], n1: nodes[0], n2: nodes[1], n3: nodes[2], n4: nodes[3], value: tokens[5], line, order: components2.length });
+      const pinNames = switchDevice ? ["1", "2", "C+", "C-"] : ["N+", "N-", "C+", "C-"];
+      components2.push({ name, kind: type, type, nodes, pinNames, n1: nodes[0], n2: nodes[1], n3: nodes[2], n4: nodes[3], value: tokens[5], line, order: components2.length });
       continue;
     }
     const n1 = normalizePin(tokens[1]);
@@ -6959,6 +7057,9 @@ function parseNetlist(source) {
   for (const component of components) {
     if (component.type === "Q") component.kind = modelTypes.get(component.model.toUpperCase()) === "PNP" ? "PNP" : "NPN";
     if (component.type === "M") component.kind = modelTypes.get(component.model.toUpperCase()) === "PMOS" ? "PMOS" : "NMOS";
+    if (component.type === "S" && modelTypes.get(component.value.toUpperCase()) !== "SW") {
+      fail2(component.line, `${component.name} \u9700\u8981\u5DF2\u58F0\u660E\u7684 .model ${component.value} SW \u6A21\u578B`);
+    }
     if (component.type === "F") {
       const source2 = voltageSources.get(component.controlSource.toUpperCase());
       if (!source2) fail2(component.line, `${component.name} \u7684\u63A7\u5236\u652F\u8DEF ${component.controlSource} \u5FC5\u987B\u5F15\u7528\u5DF2\u5B9A\u4E49\u7684\u72EC\u7ACB\u7535\u538B\u6E90`);

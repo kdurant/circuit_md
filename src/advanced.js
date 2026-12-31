@@ -85,6 +85,8 @@ function createCanvas() {
         if (point.kind === 'E') {
             const offsets = { 'N+': [0, -34.67], 'N-': [0, 34.67], 'C+': [-34.67, -34.67], 'C-': [-34.67, 34.67] };
             local = offsets[name];
+        } else if (point.kind === 'S') {
+            local = { '1': [-34.67, 0], '2': [34.67, 0], 'C+': [-17.33, 42], 'C-': [17.33, 42] }[name];
         } else if (point.kind === 'OPAMP') {
             local = { 'IN-': [-52, -17.33], 'IN+': [-52, 17.33], OUT: [52, 0] }[name];
         } else if (transistorKinds.has(point.kind)) {
@@ -500,13 +502,14 @@ function layoutVoltageFollower(components, opamp, source, sourceNode, bottom) {
 
     const canvas = createCanvas();
     const groundY = 460, feedbackY = 90;
-    const sourceX = 250, outputX = 790, referenceX = 70;
+    const sourceX = 70, outputX = 790, referenceX = 420;
     const op = canvas.add(opamp.name, 'OPAMP', `${opamp.name} ${opamp.model}`, 590, 205, 0,
         { labelX: 0, labelY: -44, labelAnchor: 'middle' });
     const plusPin = canvas.pin(op, 'IN+'), minusPin = canvas.pin(op, 'IN-'), outPin = canvas.pin(op, 'OUT');
     const inputY = plusPin.y;
     const sourcePoint = canvas.add(source.name, 'V', source.value, sourceX,
-        (inputY + groundY) / 2, sourceAngle(source, sourceNode));
+        (inputY + groundY) / 2, sourceAngle(source, sourceNode),
+        reference ? { labelX: -23, labelY: -4, labelAnchor: 'end' } : {});
     const sourceTop = canvas.pin(sourcePoint, source.n1 === sourceNode ? 1 : 2);
     const sourceBottom = canvas.pin(sourcePoint, source.n1 === sourceNode ? 2 : 1);
     canvas.segment(sourceX, inputY, sourceX, sourceTop.y);
@@ -525,11 +528,16 @@ function layoutVoltageFollower(components, opamp, source, sourceNode, bottom) {
     } else {
         canvas.segment(sourceX, inputY, plusPin.x, inputY);
     }
-    canvas.node(sourceNode, sourceX, inputY, { labelOffsetY: -12, dot: Boolean(reference) });
+    canvas.node(sourceNode, sourceX, inputY, { labelOffsetY: -12, dot: false });
     if (reference) {
-        drawResistor(reference.upper, referenceX, inputY, sourceX, inputY);
-        drawResistor(reference.lower, referenceX, inputY, referenceX, groundY);
-        canvas.node(reference.node, referenceX, inputY, { labelOffsetY: -12, dot: false });
+        // 从输入电阻前分出对照支路，沿主信号线下方走线。
+        const tapX = 172, referenceY = inputY + 110;
+        canvas.segment(tapX, inputY, tapX, referenceY);
+        canvas.dot(tapX, inputY);
+        drawResistor(reference.upper, tapX, referenceY, referenceX, referenceY);
+        drawResistor(reference.lower, referenceX, referenceY, referenceX, groundY);
+        canvas.node(reference.node, referenceX, referenceY, { labelOffsetY: -12, dot: false });
+        if (load) canvas.dot(referenceX, groundY);
     }
 
     // 反馈线从输出沿上方回到反相端，不穿过输入线。
@@ -539,12 +547,11 @@ function layoutVoltageFollower(components, opamp, source, sourceNode, bottom) {
     if (load) drawResistor(load, outputX, outPin.y, outputX, groundY);
     canvas.node(outputNode, outputX, outPin.y, { dot: Boolean(load) });
 
-    const groundStart = reference ? referenceX : sourceX;
-    const groundEnd = load ? outputX : sourceX;
-    if (groundStart !== groundEnd) canvas.segment(groundStart, groundY, groundEnd, groundY);
+    const groundEnd = load ? outputX : reference ? referenceX : sourceX;
+    if (sourceX !== groundEnd) canvas.segment(sourceX, groundY, groundEnd, groundY);
     const block = canvas.finish({
         ground: { x: sourceX, y: groundY }, top: { x: sourceX, y: inputY },
-        bottomSpan: [groundStart, groundEnd]
+        bottomSpan: [sourceX, groundEnd]
     });
     block.hideTopLabel = true;
     return block;
@@ -632,7 +639,7 @@ function layoutOpampAmplifier(parsed, opamp, bottom) {
 
     const canvas = createCanvas();
     const leftX = 70, inputSpacing = 92;
-    let nextX = nonInverting ? 200 : leftX;
+    let nextX = leftX;
     const inputColumns = inputs.map(({ source }) => {
         const x = nextX;
         nextX += Math.max(120, textWidth(`${source.name} ${source.value}`) + 52);
@@ -683,6 +690,7 @@ function layoutOpampAmplifier(parsed, opamp, bottom) {
         }
     }
     let groundX = nonInverting ? vx : plusPin.x;
+    const groundStart = nonInverting ? vx - 25 : leftX;
     if (plusInput) {
         const plusY = plusPin.y;
         const dividerX = plusPin.x - 56;
@@ -701,13 +709,13 @@ function layoutOpampAmplifier(parsed, opamp, bottom) {
         canvas.node(invNode, invX, rowY, { labelOffsetY: -10, dot: false });
         groundX = dividerX;
     } else if (nonInverting) {
-        // 非反相布局把接地分压电阻放在输入源左边，避免与同相输入线交叉。
+        // 接地分压电阻沿反相输入线水平放置，左端从输入源外侧绕到地母线。
         const { component: resistor } = inputs[0].path[0];
-        const rinPoint = canvas.add(resistor.name, 'R', resistor.value, leftX, (rowY + groundY) / 2, 90);
+        const rinPoint = canvas.add(resistor.name, 'R', resistor.value, (groundStart + invX) / 2, rowY, 0);
         const rin1 = canvas.pin(rinPoint, '1'), rin2 = canvas.pin(rinPoint, '2');
         canvas.segment(vx, inputY, plusPin.x, plusPin.y);
-        canvas.path([[rin1.x, rin1.y], [leftX, rowY], [invPin.x, invPin.y]]);
-        canvas.segment(rin2.x, rin2.y, leftX, groundY);
+        canvas.path([[rin1.x, rowY], [groundStart, rowY], [groundStart, groundY]]);
+        canvas.segment(rin2.x, rowY, invPin.x, invPin.y);
     } else {
         if (inputs.length > 1) {
             canvas.segment(invX, rowY, invX, rowY + (inputs.length - 1) * inputSpacing);
@@ -745,9 +753,9 @@ function layoutOpampAmplifier(parsed, opamp, bottom) {
     }
 
     const groundEnd = rl ? outX : groundX;
-    canvas.segment(leftX, groundY, groundEnd, groundY);
+    canvas.segment(groundStart, groundY, groundEnd, groundY);
     canvas.node(outNode, outX, outY);
-    const block = canvas.finish({ ground: { x: groundX, y: groundY }, top: inNode, bottomSpan: [leftX, groundEnd], topSpan: [vx, outX] });
+    const block = canvas.finish({ ground: { x: groundX, y: groundY }, top: inNode, bottomSpan: [groundStart, groundEnd], topSpan: [vx, outX] });
     if (differential) block.hideTopLabel = true;
     return block;
 }
@@ -863,7 +871,89 @@ export function layoutTwoPinFallback(parsed, bottom) {
     return layoutBridge(parsed, bottom) ?? layoutLayeredNetwork(parsed, bottom);
 }
 
+function layoutControlledSwitch(parsed, bottom) {
+    const { components } = parsed;
+    const switches = components.filter(c => c.kind === 'S');
+    const [sw] = switches;
+    if (switches.length > 1) fail(switches[1].line, '当前自动布局仅支持一个压控开关');
+    const isBetween = (c, a, b) => (c.n1 === a && c.n2 === b) || (c.n1 === b && c.n2 === a);
+    const [contact1, contact2, positive, negative] = sw.nodes;
+    if ((positive === bottom) === (negative === bottom) ||
+        new Set([bottom, contact1, contact2, positive === bottom ? negative : positive]).size !== 4) {
+        fail(sw.line, '压控开关布局需要独立的触点节点与单端接地的控制支路');
+    }
+    const controlNode = positive === bottom ? negative : positive;
+    const sources = components.filter(c => c.kind === 'V');
+    const supply = requireComponent(sw.line, sources.find(c =>
+        isBetween(c, contact1, bottom) || isBetween(c, contact2, bottom)), '接到开关触点的主电源');
+    const control = requireComponent(sw.line, sources.find(c => isBetween(c, controlNode, bottom)), '接到开关控制端的电压源');
+    const supplyNode = supply.n1 === bottom ? supply.n2 : supply.n1;
+    const switchedNode = supplyNode === contact1 ? contact2 : contact1;
+    const series = components.find(c => c.kind === 'R' && c.nodes.includes(switchedNode) && !c.nodes.includes(bottom));
+    const outputNode = series ? (series.n1 === switchedNode ? series.n2 : series.n1) : switchedNode;
+    if ([supplyNode, controlNode].includes(outputNode)) fail(sw.line, '压控开关的输出必须与电源和控制节点分开');
+    const loads = components.filter(c => ['R', 'C', 'L'].includes(c.kind) && isBetween(c, outputNode, bottom));
+    if (!loads.length) fail(sw.line, '压控开关布局需要接地的 R/C/L 负载');
+    const used = new Set([sw, supply, control, series, ...loads]);
+    const extra = components.find(c => !used.has(c));
+    if (extra) fail(extra.line, `压控开关布局暂不支持额外支路 ${extra.name}`);
+
+    const canvas = createCanvas();
+    const rowY = 90, controlY = 230, groundY = 470;
+    const supplyX = 70, switchX = 285, outputX = 600;
+    const controlX = positive === bottom ? 415 : 155;
+    const point = canvas.add(sw.name, sw.kind, sw.value, switchX, rowY, 0,
+        { labelX: 0, labelY: -28, labelAnchor: 'middle' });
+    const leftContact = canvas.pin(point, '1'), rightContact = canvas.pin(point, '2');
+    const ctrlPin = canvas.pin(point, positive === bottom ? 'C-' : 'C+');
+    const groundPin = canvas.pin(point, positive === bottom ? 'C+' : 'C-');
+
+    function drawSupply(component, node, x, y) {
+        const pin1Top = component.n1 === node;
+        const source = canvas.add(component.name, 'V', component.value, x, (y + groundY) / 2, pin1Top ? 90 : 270);
+        canvas.segment(x, y, x, canvas.pin(source, pin1Top ? 1 : 2).y);
+        canvas.segment(x, canvas.pin(source, pin1Top ? 2 : 1).y, x, groundY);
+        canvas.node(node, x, y, { labelOffsetY: -12, dot: false });
+    }
+    drawSupply(supply, supplyNode, supplyX, rowY);
+    drawSupply(control, controlNode, controlX, controlY);
+    canvas.segment(supplyX, rowY, leftContact.x, rowY);
+    canvas.path([[ctrlPin.x, ctrlPin.y], [ctrlPin.x, controlY], [controlX, controlY]]);
+    canvas.segment(groundPin.x, groundPin.y, groundPin.x, groundY);
+
+    if (series) {
+        const resistor = canvas.add(series.name, 'R', series.value, (rightContact.x + outputX) / 2, rowY, 0);
+        canvas.segment(rightContact.x, rowY, canvas.pin(resistor, 1).x, rowY);
+        canvas.segment(canvas.pin(resistor, 2).x, rowY, outputX, rowY);
+        canvas.node(switchedNode, rightContact.x + 12, rowY, { labelOffsetY: 22, dot: false });
+    } else {
+        canvas.segment(rightContact.x, rowY, outputX, rowY);
+    }
+    let x = outputX, lastX = outputX;
+    for (const [index, load] of loads.entries()) {
+        const branch = canvas.add(load.name, load.kind, load.value, x, (rowY + groundY) / 2, 90);
+        canvas.segment(x, rowY, x, canvas.pin(branch, 1).y);
+        canvas.segment(x, canvas.pin(branch, 2).y, x, groundY);
+        if (index < loads.length - 1) {
+            canvas.dot(x, rowY);
+            canvas.dot(x, groundY);
+        }
+        lastX = x;
+        x += Math.max(110, textWidth(`${load.name} ${load.value}`) + 48);
+    }
+    if (lastX !== outputX) canvas.segment(outputX, rowY, lastX, rowY);
+    canvas.segment(supplyX, groundY, lastX, groundY);
+    canvas.dot(controlX, groundY);
+    canvas.node(outputNode, outputX, rowY, { labelOffsetY: -12, dot: false });
+    const block = canvas.finish({
+        ground: { x: groundPin.x, y: groundY }, top: { x: supplyX, y: rowY }, bottomSpan: [supplyX, lastX]
+    });
+    block.hideTopLabel = true;
+    return block;
+}
+
 export function layoutAdvanced(parsed, top, bottom) {
+    if (parsed.components.some(component => component.kind === 'S')) return layoutControlledSwitch(parsed, bottom);
     const opamp = parsed.components.find(component => component.kind === 'OPAMP');
     if (opamp) return layoutOpampAmplifier(parsed, opamp, bottom);
     const currentControlledSource = parsed.components.find(component => component.kind === 'F');

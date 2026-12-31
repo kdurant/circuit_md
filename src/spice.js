@@ -4,7 +4,7 @@ function fail(line, message) {
     throw new SyntaxError(`第 ${line} 行：${message}`);
 }
 
-const supported = new Set(['R', 'C', 'L', 'V', 'I', 'D', 'Q', 'M', 'E', 'F']);
+const supported = new Set(['R', 'C', 'L', 'V', 'I', 'D', 'Q', 'M', 'E', 'F', 'S']);
 
 const units = { R: 'Ω', C: 'F', L: 'H', V: 'V', I: 'A' };
 const prefixes = { t: 'T', g: 'G', meg: 'M', k: 'k', m: 'm', u: 'µ', n: 'n', p: 'p', f: 'f' };
@@ -151,14 +151,18 @@ function findOpampPorts(subcircuit) {
     if (components.length === 1 && inputStage.n1 === outputPort) return opampPorts;
 
     const outputStage = components.find(c => c !== inputStage && c.type === 'E' && c.n2 === 'GND' && c.n4 === 'GND');
-    if (components.length !== 5 || !outputStage) return;
-    const internalNodes = [inputStage.n1, outputStage.n3, outputStage.n1];
-    if (new Set(internalNodes).size !== 3 || internalNodes.some(node => node === 'GND' || ports.includes(node))) return;
+    if (!outputStage) return;
+    const directOutput = outputStage.n1 === outputPort;
+    if (components.length !== (directOutput ? 4 : 5)) return;
+    const internalNodes = [inputStage.n1, outputStage.n3];
+    if (!directOutput) internalNodes.push(outputStage.n1);
+    if (new Set(internalNodes).size !== internalNodes.length ||
+        internalNodes.some(node => node === 'GND' || ports.includes(node))) return;
     const hasBranch = (type, a, b) => components.some(c =>
         c.type === type && ((c.n1 === a && c.n2 === b) || (c.n1 === b && c.n2 === a)));
     if (hasBranch('R', inputStage.n1, outputStage.n3) &&
         hasBranch('C', outputStage.n3, 'GND') &&
-        hasBranch('R', outputStage.n1, outputPort)) return opampPorts;
+        (directOutput || hasBranch('R', outputStage.n1, outputPort))) return opampPorts;
 }
 
 function resolveOpampInstances(components, subcircuit) {
@@ -173,7 +177,7 @@ function resolveOpampInstances(components, subcircuit) {
             fail(instance.line, `${instance.name} 的节点数与 .subckt ${subcircuit.name} 的端口数不匹配`);
         }
         const opampPorts = findOpampPorts(subcircuit);
-        if (!opampPorts) fail(instance.line, `${instance.name} 不符合三端理想运放或带输出电阻的单极点运放模型`);
+        if (!opampPorts) fail(instance.line, `${instance.name} 不符合三端理想运放或单极点运放模型`);
         instance.kind = 'OPAMP';
         instance.model = subcircuit.name;
         instance.value = subcircuit.name;
@@ -279,11 +283,15 @@ function parseNetlist(source) {
             components.push({ name, kind: 'NMOS', type: 'M', model, nodes: nodes.slice(0, 3), pinNames: ['D', 'G', 'S'], n1: nodes[0], n2: nodes[1], n3: nodes[2], value: model, line, order: components.length });
             continue;
         }
-        if (type === 'E') {
-            if (tokens.length < 6) fail(line, `${name} 的压控电压源语句应为 E 位号 输出正 输出负 控制正 控制负 增益`);
+        if (type === 'E' || type === 'S') {
+            const switchDevice = type === 'S';
+            if (tokens.length < 6) fail(line, switchDevice
+                ? `${name} 的压控开关语句应为：位号 触点1 触点2 控制正 控制负 模型`
+                : `${name} 的压控电压源语句应为 E 位号 输出正 输出负 控制正 控制负 增益`);
             const nodes = tokens.slice(1, 5).map(normalizePin);
             nodes.forEach(addNode);
-            components.push({ name, kind: 'E', type: 'E', nodes, pinNames: ['N+', 'N-', 'C+', 'C-'], n1: nodes[0], n2: nodes[1], n3: nodes[2], n4: nodes[3], value: tokens[5], line, order: components.length });
+            const pinNames = switchDevice ? ['1', '2', 'C+', 'C-'] : ['N+', 'N-', 'C+', 'C-'];
+            components.push({ name, kind: type, type, nodes, pinNames, n1: nodes[0], n2: nodes[1], n3: nodes[2], n4: nodes[3], value: tokens[5], line, order: components.length });
             continue;
         }
         const n1 = normalizePin(tokens[1]);
@@ -318,6 +326,9 @@ function parseNetlist(source) {
     for (const component of components) {
         if (component.type === 'Q') component.kind = modelTypes.get(component.model.toUpperCase()) === 'PNP' ? 'PNP' : 'NPN';
         if (component.type === 'M') component.kind = modelTypes.get(component.model.toUpperCase()) === 'PMOS' ? 'PMOS' : 'NMOS';
+        if (component.type === 'S' && modelTypes.get(component.value.toUpperCase()) !== 'SW') {
+            fail(component.line, `${component.name} 需要已声明的 .model ${component.value} SW 模型`);
+        }
         if (component.type === 'F') {
             const source = voltageSources.get(component.controlSource.toUpperCase());
             if (!source) fail(component.line, `${component.name} 的控制支路 ${component.controlSource} 必须引用已定义的独立电压源`);
