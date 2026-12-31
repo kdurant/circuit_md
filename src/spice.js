@@ -117,17 +117,11 @@ function leadingCaption(source) {
     return comments;
 }
 
-function parseNetlist(source) {
-    const statements = preprocess(source);
+function createScope() {
     const components = [];
     const nodeOrder = [];
     const nodeSet = new Set();
     const names = new Set();
-    const modelTypes = new Map();
-    const comments = leadingCaption(source);
-    let title = '';
-    let subcircuit;
-    let inSubcircuit = false;
     const portNames = new Map();
     const normalizePin = token => portNames.get(token.toUpperCase()) ?? normalizeNode(token);
 
@@ -137,7 +131,65 @@ function parseNetlist(source) {
             nodeOrder.push(node);
         }
     };
+    return { components, nodeOrder, nodeSet, names, portNames, normalizePin, addNode };
+}
 
+function getPositionalTokens(tokens) {
+    const start = tokens.findIndex((token, index) =>
+        /^params?:/i.test(token) || token.includes('=') || tokens[index + 1]?.startsWith('='));
+    return start === -1 ? tokens : tokens.slice(0, start);
+}
+
+function findOpampPorts(subcircuit) {
+    const { ports, scope: { components } } = subcircuit;
+    if (ports.length !== 3 || ports.includes('GND')) return;
+    const inputStage = components.find(c =>
+        c.type === 'E' && c.n2 === 'GND' && c.n3 !== c.n4 && ports.includes(c.n3) && ports.includes(c.n4));
+    if (!inputStage) return;
+    const outputPort = ports.find(port => port !== inputStage.n3 && port !== inputStage.n4);
+    const opampPorts = [inputStage.n3, inputStage.n4, outputPort];
+    if (components.length === 1 && inputStage.n1 === outputPort) return opampPorts;
+
+    const outputStage = components.find(c => c !== inputStage && c.type === 'E' && c.n2 === 'GND' && c.n4 === 'GND');
+    if (components.length !== 5 || !outputStage) return;
+    const internalNodes = [inputStage.n1, outputStage.n3, outputStage.n1];
+    if (new Set(internalNodes).size !== 3 || internalNodes.some(node => node === 'GND' || ports.includes(node))) return;
+    const hasBranch = (type, a, b) => components.some(c =>
+        c.type === type && ((c.n1 === a && c.n2 === b) || (c.n1 === b && c.n2 === a)));
+    if (hasBranch('R', inputStage.n1, outputStage.n3) &&
+        hasBranch('C', outputStage.n3, 'GND') &&
+        hasBranch('R', outputStage.n1, outputPort)) return opampPorts;
+}
+
+function resolveOpampInstances(components, subcircuit) {
+    const instances = components.filter(component => component.type === 'X');
+    if (!instances.length && subcircuit) fail(subcircuit.line, '暂不支持未实例化的顶层器件与子电路定义混合');
+    if (instances.length > 1) fail(instances[1].line, '自动布局当前仅支持一个运放实例');
+    for (const instance of instances) {
+        if (!subcircuit || instance.model.toUpperCase() !== subcircuit.name.toUpperCase()) {
+            fail(instance.line, `${instance.name} 引用了未定义的子电路 ${instance.model}`);
+        }
+        if (instance.nodes.length !== subcircuit.ports.length) {
+            fail(instance.line, `${instance.name} 的节点数与 .subckt ${subcircuit.name} 的端口数不匹配`);
+        }
+        const opampPorts = findOpampPorts(subcircuit);
+        if (!opampPorts) fail(instance.line, `${instance.name} 不符合三端理想运放或带输出电阻的单极点运放模型`);
+        instance.kind = 'OPAMP';
+        instance.model = subcircuit.name;
+        instance.value = subcircuit.name;
+        instance.pinNames = subcircuit.ports;
+        instance.opampNodes = opampPorts.map(port => instance.nodes[subcircuit.ports.indexOf(port)]);
+    }
+}
+
+function parseNetlist(source) {
+    const statements = preprocess(source);
+    const main = createScope();
+    const modelTypes = new Map();
+    const comments = leadingCaption(source);
+    let title = '';
+    let subcircuit;
+    let inSubcircuit = false;
     let inControl = false;
     for (const entry of statements) {
         if (entry.comment) continue;
@@ -155,17 +207,18 @@ function parseNetlist(source) {
             const command = text.split(/\s+/)[0].toLowerCase();
             if (command === '.end') break;
             if (command === '.subckt') {
-                if (subcircuit || components.length) fail(line, '暂不支持顶层器件与子电路混合、多个或嵌套的 .subckt 定义');
+                if (subcircuit) fail(line, '暂不支持多个或嵌套的 .subckt 定义');
                 const [, name, ...ports] = splitSpiceTokens(text);
                 if (!name) fail(line, '.subckt 缺少子电路名称');
-                for (const port of ports) {
-                    if (/^(?:params:|param:)$|=/.test(port.toLowerCase())) fail(line, '暂不支持 .subckt 端口列表中的参数声明');
+                const scope = createScope();
+                const { portNames } = scope;
+                for (const port of getPositionalTokens(ports)) {
                     const node = normalizeNode(port);
                     const key = node.toUpperCase();
                     if (portNames.has(key)) fail(line, `.subckt 端口 ${port} 重复`);
                     portNames.set(key, node);
                 }
-                subcircuit = { name, ports: [...portNames.values()], line };
+                subcircuit = { name, ports: [...portNames.values()], line, scope };
                 inSubcircuit = true;
                 continue;
             }
@@ -193,14 +246,22 @@ function parseNetlist(source) {
             if (!ignoredDirectives.test(command)) fail(line, `无法识别的 SPICE 指令 ${text.split(/\s+/)[0]}`);
             continue;
         }
-        if (subcircuit && !inSubcircuit) fail(line, '暂不支持顶层器件与子电路定义混合');
+        const { components, names, normalizePin, addNode } = inSubcircuit ? subcircuit.scope : main;
         const tokens = splitSpiceTokens(text);
         const name = tokens[0];
         const type = name[0].toUpperCase();
-        if (!supported.has(type)) fail(line, `暂不支持的 SPICE 元件 ${name}`);
+        if (!supported.has(type) && (type !== 'X' || inSubcircuit)) fail(line, `暂不支持的 SPICE 元件 ${name}`);
         if (tokens.length < 4) fail(line, `${name} 的 SPICE 语句不完整，应为 ${type} 位号 节点1 节点2 参数`);
         if (names.has(name.toLowerCase())) fail(line, `SPICE 位号 ${name} 重复`);
         names.add(name.toLowerCase());
+        if (type === 'X') {
+            const positional = getPositionalTokens(tokens.slice(1));
+            if (positional.length < 3) fail(line, `${name} 的 X 实例缺少节点或子电路名称`);
+            const nodes = positional.slice(0, -1).map(normalizePin);
+            nodes.forEach(addNode);
+            components.push({ name, type, model: positional.at(-1), nodes, n1: nodes[0], n2: nodes[1], line, order: components.length });
+            continue;
+        }
         if (type === 'Q') {
             if (tokens.length < 5) fail(line, `${name} 的 BJT 语句应为 Q 位号 集电极 基极 发射极 模型`);
             const nodes = tokens.slice(1, 4).map(normalizePin);
@@ -248,7 +309,10 @@ function parseNetlist(source) {
     }
 
     if (inSubcircuit) fail(subcircuit.line, `.subckt ${subcircuit.name} 缺少 .ends`);
+    const standalone = main.components.length ? undefined : subcircuit;
+    const { components, nodeOrder, nodeSet } = standalone?.scope ?? main;
     if (!components.length) fail(statements.at(-1)?.line ?? 1, 'SPICE 网表中没有可绘制的元件');
+    if (!standalone) resolveOpampInstances(components, subcircuit);
     const voltageSources = new Map(components.filter(component => component.type === 'V')
         .map(component => [component.name.toUpperCase(), component.name]));
     for (const component of components) {
@@ -261,7 +325,7 @@ function parseNetlist(source) {
             component.value = `${component.value} × I(${source})`;
         }
     }
-    return { title, comments, components, nodeOrder, nodeSet, subcircuit };
+    return { title, comments, components, nodeOrder, nodeSet, subcircuit: standalone };
 }
 
 function buildNetlist({ components, nodeOrder }) {
@@ -272,10 +336,11 @@ function buildNetlist({ components, nodeOrder }) {
         });
     }
     return {
-        components: components.map(({ name, kind, value, nodes, pinNames, controlSource }) => ({
+        components: components.map(({ name, kind, value, nodes, pinNames, controlSource, model, type }) => ({
             name, kind, value,
             pins: nodes.map((node, index) => ({ name: pinNames[index], net: node })),
-            ...(controlSource ? { controlSource } : {})
+            ...(controlSource ? { controlSource } : {}),
+            ...(type === 'X' ? { model } : {})
         })),
         nets: nodeOrder.map(node => ({ name: node, aliases: [], pins: pinsByNode.get(node).sort() }))
     };

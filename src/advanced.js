@@ -472,72 +472,284 @@ function isOpampMacro(parsed, e1, e2, bottom) {
         && capacitors.some(c => (c.n1 === pole && c.n2 === bottom) || (c.n2 === pole && c.n1 === bottom));
 }
 
-function layoutOpampAmplifier(parsed, e1, e2, bottom) {
-    const { components } = parsed;
-    const other = components.filter(c => c.kind !== 'E' && c.kind !== 'R' && c.kind !== 'C');
-    // 输入、反馈、负载电阻从完整模型中取出；RP/CP 与两级 E 源是运放宏模型内部结构。
-    const resistors = components.filter(c => c.kind === 'R');
-    const capacitors = components.filter(c => c.kind === 'C');
-    const pole = e2.nodes[2];
-    const rp = resistors.find(c => (c.n1 === e1.nodes[0] && c.n2 === pole) || (c.n2 === e1.nodes[0] && c.n1 === pole));
-    const cp = capacitors.find(c => (c.n1 === pole && c.n2 === bottom) || (c.n2 === pole && c.n1 === bottom));
-    const v = other.find(c => c.kind === 'V');
-    if (!v || !rp || !cp) fail(e1.line, '运放宏模型缺少输入电源或内部极点元件');
-    const inputNode = v.n1 === bottom ? v.n2 : v.n1;
-    const invNode = e1.nodes[3], outNode = e2.nodes[0];
-    const isBetween = (c, a, b) => (c.n1 === a && c.n2 === b) || (c.n1 === b && c.n2 === a);
-    const rin = resistors.find(c => isBetween(c, invNode, inputNode));
-    const rf = resistors.find(c => isBetween(c, invNode, outNode));
-    const rl = resistors.find(c => isBetween(c, outNode, bottom));
-    if (!rin || !rf || !rl) fail(e1.line, '反相运放电路缺少输入电阻、反馈电阻或负载电阻');
+function layoutVoltageFollower(components, opamp, source, sourceNode, bottom) {
+    const [inputNode, , outputNode] = opamp.opampNodes;
+    if ((source.n1 !== bottom && source.n2 !== bottom) || sourceNode === bottom ||
+        inputNode === bottom || outputNode === bottom || [inputNode, sourceNode].includes(outputNode)) {
+        fail(opamp.line, '电压跟随器需要接地的输入电源和独立的输入、输出节点');
+    }
+    const isResistorBetween = (c, a, b) => c.kind === 'R'
+        && ((c.n1 === a && c.n2 === b) || (c.n1 === b && c.n2 === a));
+    const inputResistor = inputNode === sourceNode ? undefined
+        : requireComponent(opamp.line, components.find(c => isResistorBetween(c, sourceNode, inputNode)), '跟随器输入串联电阻');
+    const load = components.find(c => isResistorBetween(c, outputNode, bottom));
+    const remaining = components.filter(c => ![opamp, source, inputResistor, load].includes(c));
+    let reference;
+    for (const upper of remaining) {
+        if (upper.kind !== 'R' || (upper.n1 !== sourceNode && upper.n2 !== sourceNode)) continue;
+        const node = upper.n1 === sourceNode ? upper.n2 : upper.n1;
+        if ([bottom, sourceNode, inputNode, outputNode].includes(node)) continue;
+        const lower = remaining.find(c => isResistorBetween(c, node, bottom));
+        if (lower) {
+            reference = { upper, lower, node };
+            break;
+        }
+    }
+    const extra = remaining.find(c => c !== reference?.upper && c !== reference?.lower);
+    if (extra) fail(extra.line, `电压跟随器布局暂不支持额外支路 ${extra.name}`);
 
     const canvas = createCanvas();
-    const groundY = 500;
-    const opX = 400, opY = 205;
-    const op = canvas.add('OPAMP', 'OPAMP', 'OPAMP', opX, opY, 0,
+    const groundY = 460, feedbackY = 90;
+    const sourceX = 250, outputX = 790, referenceX = 70;
+    const op = canvas.add(opamp.name, 'OPAMP', `${opamp.name} ${opamp.model}`, 590, 205, 0,
+        { labelX: 0, labelY: -44, labelAnchor: 'middle' });
+    const plusPin = canvas.pin(op, 'IN+'), minusPin = canvas.pin(op, 'IN-'), outPin = canvas.pin(op, 'OUT');
+    const inputY = plusPin.y;
+    const sourcePoint = canvas.add(source.name, 'V', source.value, sourceX,
+        (inputY + groundY) / 2, sourceAngle(source, sourceNode));
+    const sourceTop = canvas.pin(sourcePoint, source.n1 === sourceNode ? 1 : 2);
+    const sourceBottom = canvas.pin(sourcePoint, source.n1 === sourceNode ? 2 : 1);
+    canvas.segment(sourceX, inputY, sourceX, sourceTop.y);
+    canvas.segment(sourceX, sourceBottom.y, sourceX, groundY);
+
+    function drawResistor(resistor, x1, y1, x2, y2) {
+        const point = canvas.add(resistor.name, 'R', resistor.value, (x1 + x2) / 2, (y1 + y2) / 2, x1 === x2 ? 90 : 0);
+        const first = canvas.pin(point, 1), second = canvas.pin(point, 2);
+        canvas.segment(x1, y1, first.x, first.y);
+        canvas.segment(second.x, second.y, x2, y2);
+    }
+
+    if (inputResistor) {
+        drawResistor(inputResistor, sourceX, inputY, plusPin.x, inputY);
+        canvas.node(inputNode, plusPin.x - 54, inputY, { labelOffsetY: 22, dot: false });
+    } else {
+        canvas.segment(sourceX, inputY, plusPin.x, inputY);
+    }
+    canvas.node(sourceNode, sourceX, inputY, { labelOffsetY: -12, dot: Boolean(reference) });
+    if (reference) {
+        drawResistor(reference.upper, referenceX, inputY, sourceX, inputY);
+        drawResistor(reference.lower, referenceX, inputY, referenceX, groundY);
+        canvas.node(reference.node, referenceX, inputY, { labelOffsetY: -12, dot: false });
+    }
+
+    // 反馈线从输出沿上方回到反相端，不穿过输入线。
+    const feedbackX = minusPin.x - 30;
+    canvas.path([[minusPin.x, minusPin.y], [feedbackX, minusPin.y], [feedbackX, feedbackY],
+        [outputX, feedbackY], [outputX, outPin.y], [outPin.x, outPin.y]]);
+    if (load) drawResistor(load, outputX, outPin.y, outputX, groundY);
+    canvas.node(outputNode, outputX, outPin.y, { dot: Boolean(load) });
+
+    const groundStart = reference ? referenceX : sourceX;
+    const groundEnd = load ? outputX : sourceX;
+    if (groundStart !== groundEnd) canvas.segment(groundStart, groundY, groundEnd, groundY);
+    const block = canvas.finish({
+        ground: { x: sourceX, y: groundY }, top: { x: sourceX, y: inputY },
+        bottomSpan: [groundStart, groundEnd]
+    });
+    block.hideTopLabel = true;
+    return block;
+}
+
+function findSeriesInput(components, source, start, end) {
+    const path = [];
+    const visited = new Set();
+    let node = start;
+    let previous = source;
+    while (node !== end) {
+        if (visited.has(node)) return [];
+        visited.add(node);
+        // 中间节点必须只接前后两个器件，不能把分叉误画成串联。
+        const next = components.filter(c => c !== previous && c.nodes.includes(node));
+        if (next.length !== 1 || !['R', 'C'].includes(next[0].kind)) return [];
+        const component = next[0];
+        node = component.n1 === node ? component.n2 : component.n1;
+        path.push({ component, node });
+        previous = component;
+    }
+    return path;
+}
+
+function layoutOpampAmplifier(parsed, opamp, bottom) {
+    const { components } = parsed;
+    const [plusNode, invNode, outNode] = opamp.opampNodes;
+    const isInstance = opamp.type === 'X';
+    const resistors = components.filter(c => c.kind === 'R');
+    const voltageSources = components.filter(c => c.kind === 'V');
+    const v = requireComponent(opamp.line, voltageSources[0], '输入电源');
+    const inputNode = v.n1 === bottom ? v.n2 : v.n1;
+    if (isInstance && invNode === outNode) return layoutVoltageFollower(components, opamp, v, inputNode, bottom);
+    const nonInverting = isInstance && plusNode === inputNode;
+    const differential = isInstance && plusNode !== bottom && !nonInverting;
+    if (isInstance && ((v.n1 !== bottom && v.n2 !== bottom) ||
+        new Set([bottom, inputNode, invNode, outNode]).size !== 4)) {
+        fail(opamp.line, '运放实例需要接地的输入电源和独立的反相输入、输出节点');
+    }
+    const isBetween = (c, a, b) => (c.n1 === a && c.n2 === b) || (c.n1 === b && c.n2 === a);
+    const allowRc = isInstance && !nonInverting && !differential;
+    const sources = isInstance && !nonInverting ? voltageSources : [v];
+    const inputSources = sources.map(source => ({ source, node: source.n1 === bottom ? source.n2 : source.n1 }));
+    const inputs = inputSources.map(input => {
+        const resistor = resistors.find(c => isBetween(c, invNode, nonInverting ? bottom : input.node));
+        return { ...input, path: allowRc ? findSeriesInput(components, input.source, input.node, invNode)
+            : resistor ? [{ component: resistor, node: invNode }] : [] };
+    }).filter(input => !differential || input.path.length);
+    const plusInput = differential ? inputSources.map(input => ({
+        ...input, resistor: resistors.find(c => isBetween(c, plusNode, input.node))
+    })).find(input => input.resistor) : undefined;
+    const divider = differential ? resistors.find(c => isBetween(c, plusNode, bottom)) : undefined;
+    const rf = resistors.find(c => isBetween(c, invNode, outNode));
+    const feedback = allowRc ? components.filter(c => ['R', 'C'].includes(c.kind) && isBetween(c, invNode, outNode))
+        : rf ? [rf] : [];
+    const rl = resistors.find(c => isBetween(c, outNode, bottom));
+    if (differential && (inputs.length !== 1 || !plusInput || !divider || new Set([plusNode, invNode, outNode]).size !== 3)) {
+        fail(opamp.line, '差分运放需要两路独立输入电阻与同相端对地分压电阻');
+    }
+    if (!inputs[0].path.length || !feedback.length || (!isInstance && !rl)) fail(opamp.line,
+        nonInverting ? '非反相运放电路缺少分压电阻或反馈电阻'
+            : isInstance ? '反相运放电路缺少 R/C 输入支路或反馈支路' : '反相运放电路缺少输入电阻、反馈电阻或负载电阻');
+    if (isInstance) {
+        const used = new Set([opamp, ...feedback, rl, divider, plusInput?.source, plusInput?.resistor]);
+        const knownNodes = new Set([bottom, invNode, outNode]);
+        if (differential) knownNodes.add(plusNode);
+        if (plusInput) {
+            const { source, node } = plusInput;
+            if (knownNodes.has(node) || (source.n1 !== bottom && source.n2 !== bottom)) {
+                fail(source.line, `${source.name} 必须是独立接地的同相输入电源`);
+            }
+            knownNodes.add(node);
+        }
+        for (const { source, node, path } of inputs) {
+            if ((source.n1 !== bottom && source.n2 !== bottom) || knownNodes.has(node) || !path.length) {
+                fail(source.line, `${source.name} 必须接地，并经独立的输入电阻或电容连接运放输入端`);
+            }
+            knownNodes.add(node);
+            used.add(source);
+            for (const { component } of path) used.add(component);
+        }
+        const extra = components.find(c => !used.has(c));
+        if (extra) fail(extra.line, `运放布局暂不支持额外支路 ${extra.name}`);
+    }
+
+    const canvas = createCanvas();
+    const leftX = 70, inputSpacing = 92;
+    let nextX = nonInverting ? 200 : leftX;
+    const inputColumns = inputs.map(({ source }) => {
+        const x = nextX;
+        nextX += Math.max(120, textWidth(`${source.name} ${source.value}`) + 52);
+        return x;
+    });
+    const differentialSourceX = leftX + Math.max(180, textWidth(`${inputs[0].source.name} ${inputs[0].source.value}`) + 52);
+    const inputWidth = Math.max(215, ...inputs.map(({ path }) =>
+        path.length * Math.max(84, ...path.map(({ component }) => textWidth(`${component.name} ${component.value}`) + 32))));
+    const extraWidth = differential ? differentialSourceX - leftX : inputColumns.at(-1) - inputColumns[0] + inputWidth - 215;
+    const groundY = 500 + (inputs.length - 1) * inputSpacing;
+    const opX = 400 + extraWidth, opY = 205;
+    const op = canvas.add(opamp.name, 'OPAMP', isInstance ? `${opamp.name} ${opamp.model}` : 'OPAMP', opX, opY, 0,
         { labelX: 0, labelY: -44, labelAnchor: 'middle' });
     const invPin = canvas.pin(op, 'IN-'), plusPin = canvas.pin(op, 'IN+'), outPin = canvas.pin(op, 'OUT');
     const rowY = invPin.y;
-    // 输入电源与 RIN。
-    const vx = 70;
-    const source = canvas.add(v.name, 'V', v.value, vx, (rowY + groundY) / 2, 90);
-    const vp1 = canvas.pin(source, '1'), vp2 = canvas.pin(source, '2');
-    const vPositive = v.n1 === bottom ? vp2 : vp1;
-    const vNegative = v.n1 === bottom ? vp1 : vp2;
-    const inNode = { x: vx, y: rowY };
-    if (vPositive.y !== rowY) canvas.segment(vx, rowY, vx, vPositive.y);
-    canvas.segment(vx, vNegative.y, vx, groundY);
-    const invX = 285;
-    const rinPoint = canvas.add(rin.name, 'R', rin.value, (vx + invX) / 2, rowY, 0);
-    const rin1 = canvas.pin(rinPoint, '1'), rin2 = canvas.pin(rinPoint, '2');
-    canvas.segment(vx, rowY, rin1.x, rowY);
-    canvas.segment(rin2.x, rowY, invPin.x, invPin.y);
+    const invX = 285 + extraWidth;
+    const vx = inputColumns[0];
+    const inputY = nonInverting ? plusPin.y : rowY;
+    const inNode = { x: vx, y: inputY };
+    function drawInputSource({ source, node }, x, y) {
+        const point = canvas.add(source.name, 'V', source.value, x, (y + groundY) / 2, sourceAngle(source, node));
+        const sourceTop = canvas.pin(point, source.n1 === node ? 1 : 2);
+        const sourceBottom = canvas.pin(point, source.n1 === node ? 2 : 1);
+        canvas.segment(x, y, x, sourceTop.y);
+        canvas.segment(x, sourceBottom.y, x, groundY);
+    }
+    for (const [index, input] of inputs.entries()) {
+        const { node, path } = input;
+        const x = inputColumns[index], y = inputY + index * inputSpacing;
+        drawInputSource(input, x, y);
+        if (nonInverting) continue;
+
+        const step = (invX - x) / path.length;
+        for (const [position, entry] of path.entries()) {
+            const startX = x + position * step, last = position === path.length - 1;
+            const endX = last ? (index === 0 ? invPin.x : invX) : startX + step;
+            const { name, kind, value } = entry.component;
+            const point = canvas.add(name, kind, value, startX + step / 2, y, 0);
+            canvas.segment(startX, y, canvas.pin(point, 1).x, y);
+            canvas.segment(canvas.pin(point, 2).x, y, endX, y);
+            if (!last) canvas.node(entry.node, endX, y, { labelOffsetY: 22, dot: false });
+        }
+        if (differential) canvas.node(node, x, y, { labelOffsetY: -12, dot: false });
+        if (index > 0) {
+            canvas.dot(x, groundY);
+            canvas.node(node, x, y, { labelOffsetY: -10, dot: false });
+            if (index < inputs.length - 1) canvas.dot(invX, y);
+        }
+    }
+    let groundX = nonInverting ? vx : plusPin.x;
+    if (plusInput) {
+        const plusY = plusPin.y;
+        const dividerX = plusPin.x - 56;
+        drawInputSource(plusInput, differentialSourceX, plusY);
+        const inputResistor = canvas.add(plusInput.resistor.name, 'R', plusInput.resistor.value,
+            (differentialSourceX + dividerX) / 2, plusY, 0);
+        canvas.segment(differentialSourceX, plusY, canvas.pin(inputResistor, 1).x, plusY);
+        canvas.segment(canvas.pin(inputResistor, 2).x, plusY, plusPin.x, plusY);
+        const dividerPoint = canvas.add(divider.name, 'R', divider.value, dividerX, (plusY + groundY) / 2, 90);
+        canvas.segment(dividerX, plusY, dividerX, canvas.pin(dividerPoint, 1).y);
+        canvas.segment(dividerX, canvas.pin(dividerPoint, 2).y, dividerX, groundY);
+        canvas.dot(differentialSourceX, groundY);
+        canvas.dot(dividerX, plusY);
+        canvas.node(plusInput.node, differentialSourceX, plusY, { labelOffsetY: 22, dot: false });
+        canvas.node(plusNode, dividerX, plusY, { labelOffsetY: 22, dot: false });
+        canvas.node(invNode, invX, rowY, { labelOffsetY: -10, dot: false });
+        groundX = dividerX;
+    } else if (nonInverting) {
+        // 非反相布局把接地分压电阻放在输入源左边，避免与同相输入线交叉。
+        const { component: resistor } = inputs[0].path[0];
+        const rinPoint = canvas.add(resistor.name, 'R', resistor.value, leftX, (rowY + groundY) / 2, 90);
+        const rin1 = canvas.pin(rinPoint, '1'), rin2 = canvas.pin(rinPoint, '2');
+        canvas.segment(vx, inputY, plusPin.x, plusPin.y);
+        canvas.path([[rin1.x, rin1.y], [leftX, rowY], [invPin.x, invPin.y]]);
+        canvas.segment(rin2.x, rin2.y, leftX, groundY);
+    } else {
+        if (inputs.length > 1) {
+            canvas.segment(invX, rowY, invX, rowY + (inputs.length - 1) * inputSpacing);
+            canvas.node(invNode, invX, rowY + inputSpacing, { labelOffsetY: -10, dot: false });
+        }
+        canvas.segment(plusPin.x, plusPin.y, plusPin.x, groundY);
+    }
     canvas.dot(invX, rowY);
 
-    // 反馈电阻 RF 沿上方回到反相输入节点。
+    // 并联反馈元件各占一行，两端连接到同一对竖直母线。
     const fbY = 90;
-    const outX = 600, outY = outPin.y;
-    const fbPoint = canvas.add(rf.name, 'R', rf.value, (invX + outX) / 2, fbY, 0);
-    const rf1 = canvas.pin(fbPoint, '1'), rf2 = canvas.pin(fbPoint, '2');
-    canvas.path([[invX, rowY], [invX, fbY], [rf1.x, fbY]]);
-    canvas.path([[rf2.x, fbY], [outX, fbY], [outX, outY]]);
+    const outX = opX + 200, outY = outPin.y;
+    const topFeedbackY = fbY - (feedback.length - 1) * 54;
+    canvas.segment(invX, rowY, invX, topFeedbackY);
+    canvas.segment(outX, topFeedbackY, outX, outY);
+    for (const [index, { name, kind, value }] of feedback.entries()) {
+        const y = fbY - index * 54;
+        const point = canvas.add(name, kind, value, (invX + outX) / 2, y, 0);
+        canvas.segment(invX, y, canvas.pin(point, 1).x, y);
+        canvas.segment(canvas.pin(point, 2).x, y, outX, y);
+        if (y !== topFeedbackY) {
+            canvas.dot(invX, y);
+            canvas.dot(outX, y);
+        }
+    }
 
     // 运放输出与负载。
     canvas.segment(outPin.x, outPin.y, outX, outY);
     canvas.dot(outX, outY);
-    const rlPoint = canvas.add(rl.name, 'R', rl.value, outX, (outY + groundY) / 2, 90);
-    const rl1 = canvas.pin(rlPoint, '1'), rl2 = canvas.pin(rlPoint, '2');
-    canvas.path([[outX, outY], [outX, rl1.y]]);
-    canvas.path([[rl2.x, rl2.y], [outX, groundY]]);
+    if (rl) {
+        const rlPoint = canvas.add(rl.name, 'R', rl.value, outX, (outY + groundY) / 2, 90);
+        const rl1 = canvas.pin(rlPoint, '1'), rl2 = canvas.pin(rlPoint, '2');
+        canvas.path([[outX, outY], [outX, rl1.y]]);
+        canvas.path([[rl2.x, rl2.y], [outX, groundY]]);
+    }
 
-    // 同相输入端接地，并汇入底部地母线。
-    canvas.path([[plusPin.x, plusPin.y], [plusPin.x, groundY]]);
-    canvas.segment(vx, groundY, outX, groundY);
-    for (const x of [plusPin.x, outX]) if (x > vx && x < outX) canvas.dot(x, groundY);
-    const groundX = plusPin.x;
-    canvas.dot(groundX, groundY);
-    canvas.node('out', outX, outY);
-    return canvas.finish({ ground: { x: groundX, y: groundY }, top: inNode, bottomSpan: [vx, outX], topSpan: [vx, outX] });
+    const groundEnd = rl ? outX : groundX;
+    canvas.segment(leftX, groundY, groundEnd, groundY);
+    canvas.node(outNode, outX, outY);
+    const block = canvas.finish({ ground: { x: groundX, y: groundY }, top: inNode, bottomSpan: [leftX, groundEnd], topSpan: [vx, outX] });
+    if (differential) block.hideTopLabel = true;
+    return block;
 }
 
 function layoutControlled(parsed, top, bottom) {
@@ -545,7 +757,11 @@ function layoutControlled(parsed, top, bottom) {
     const sources = components.filter(c => c.kind === 'E');
     if (sources.length !== 2) fail(components[0].line, '含受控源的自动布局当前支持两级 E 源级联电路');
     const [e1, e2] = sources;
-    if (isOpampMacro(parsed, e1, e2, bottom)) return layoutOpampAmplifier(parsed, e1, e2, bottom);
+    if (isOpampMacro(parsed, e1, e2, bottom)) {
+        return layoutOpampAmplifier(parsed, {
+            name: 'OPAMP', line: e1.line, opampNodes: [bottom, e1.nodes[3], e2.nodes[0]]
+        }, bottom);
+    }
     const other = components.filter(c => c.kind !== 'E');
     const isBetween = (c, a, b) => (c.n1 === a && c.n2 === b) || (c.n1 === b && c.n2 === a);
     const has = (c, node) => c.n1 === node || c.n2 === node;
@@ -648,6 +864,8 @@ export function layoutTwoPinFallback(parsed, bottom) {
 }
 
 export function layoutAdvanced(parsed, top, bottom) {
+    const opamp = parsed.components.find(component => component.kind === 'OPAMP');
+    if (opamp) return layoutOpampAmplifier(parsed, opamp, bottom);
     const currentControlledSource = parsed.components.find(component => component.kind === 'F');
     if (currentControlledSource) fail(currentControlledSource.line, '含流控电流源 F 和多端器件的混合电路暂不支持自动布局');
     const kinds = new Set(parsed.components.map(c => c.kind));

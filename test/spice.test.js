@@ -164,6 +164,206 @@ I2 v2 0 DC 7
     assert.throws(() => parseCircuit(source.replace('vs1 4', 'R1 4')), /第 5 行.*控制支路 R1.*独立电压源/);
 });
 
+test('单个 E 源的三端子电路可作为理想反相运放实例渲染', () => {
+    const source = `* Design an inverting amplifier with a voltage gain of -10.
+.subckt OPAMP vp vn out
+    E1 out 0 vp vn 1e6
+.ends OPAMP
+V1 in 0 DC 0 SIN(0 100m 1k) AC 1
+R1 in vn 1k
+R2 vn out 10k
+X1 0 vn out OPAMP
+.control
+    tran 1u 3m
+    plot v(in) v(out)
+.endc
+.end`;
+    const { layout, netlist } = parseCircuit(source);
+    assert.deepEqual(layout.components.map(c => [c.name, c.kind]), [
+        ['X1', 'OPAMP'], ['V1', 'V'], ['R1', 'R'], ['R2', 'R']
+    ]);
+    assert.deepEqual(netlist.components.find(c => c.name === 'X1').pins, [
+        { name: 'vp', net: 'GND' }, { name: 'vn', net: 'vn' }, { name: 'out', net: 'out' }
+    ]);
+    assert.match(renderCircuit(source), />X1 OPAMP<\/tspan>/);
+    assert.ok(layout.labels.some(label => label.text === 'out'));
+    const reordered = source.replace('OPAMP vp vn out', 'OPAMP out vp vn').replace('X1 0 vn out OPAMP', 'X1 out 0 vn opamp');
+    assert.deepEqual(parseCircuit(reordered).layout, layout);
+    const withLoad = source.replace('.control', 'RL out 0 10k\n.control');
+    assert.ok(parseCircuit(withLoad).layout.components.some(c => c.name === 'RL'));
+    assert.throws(() => parseCircuit(source.replace('X1 0 vn out OPAMP', 'X1 0 vn out UNKNOWN')), /第 8 行.*未定义.*UNKNOWN/);
+    assert.throws(() => parseCircuit(source.replace('X1 0 vn out', 'X1 0 vn')), /第 8 行.*端口数不匹配/);
+    assert.throws(() => parseCircuit(source.replace('.control', 'C1 out 0 1n\n.control')), /第 9 行.*额外支路 C1/);
+});
+
+test('反相运放可绘制串联 R/C 输入与并联 R/C 反馈', () => {
+    const definition = '.subckt OPAMP vp vn out\nE1 out 0 vp vn 1e6\n.ends OPAMP';
+    const cases = [
+        ['R1 in vn 10k', 'R2 vn out 1Meg\nC1 vn out 100n IC=0'],
+        ['C1 in vn 10n', 'R1 vn out 10k'],
+        ['R1 in vn 1k', 'R2 vn out 10k\nC1 vn out 10n'],
+        ['C1 in n1 100n\nR1 n1 vn 1k', 'R2 vn out 10k'],
+        ['R1 n1 vn 1k\nC1 in n1 1u', 'R2 vn out 10k\nC2 vn out 1n']
+    ];
+    for (const [input, feedback] of cases) {
+        const source = `${definition}\nV1 in 0 AC 1\n${input}\n${feedback}\nX1 0 vn out OPAMP`;
+        const { layout, netlist } = parseCircuit(source);
+        const positions = Object.fromEntries(layout.components.map(c => [c.name, c]));
+        assert.deepEqual(Object.keys(positions).sort(), netlist.components.map(c => c.name).sort());
+        if (input.includes('n1')) {
+            assert.ok(positions.C1.cx < positions.R1.cx && positions.C1.cy === positions.R1.cy);
+            const n1 = layout.labels.find(label => label.text === 'n1');
+            const junctionX = n1.x - 10;
+            assert.ok(layout.wires.some(([, y1, x2, y2]) =>
+                x2 === junctionX && y1 === positions.C1.cy && y1 === y2));
+            assert.ok(layout.wires.some(([x1, y1, , y2]) =>
+                x1 === junctionX && y1 === positions.R1.cy && y1 === y2));
+        }
+        if (feedback.includes('\n')) {
+            const feedbackCap = positions[feedback.split('\n')[1].split(' ')[0]];
+            assert.equal(feedbackCap.cx, positions.R2.cx);
+            assert.ok(feedbackCap.cy < positions.R2.cy);
+            assert.equal(layout.dots.filter(([, y]) => y === positions.R2.cy).length, 2);
+        }
+    }
+});
+
+test('差分运放按拓扑排列两路输入，与电压源出现顺序无关', () => {
+    const source = `.subckt OPAMP vp vn out
+    E1 out 0 vp vn 1e6
+.ends OPAMP
+V1 in1 0 DC 1.2
+R1 in1 vn 10k
+R2 vn out 100k
+V2 in2 0 DC 1.5
+R3 in2 vp 10k
+R4 vp 0 100k
+X1 vp vn out OPAMP
+.control
+    op
+    let vdiff = v(in2) - v(in1)
+    print v(vp) v(vn) v(out)
+.endc
+.end`;
+    const { layout } = parseCircuit(source);
+    const points = Object.fromEntries(layout.components.map(point => [point.name, point]));
+    assert.deepEqual(Object.keys(points).sort(), ['R1', 'R2', 'R3', 'R4', 'V1', 'V2', 'X1']);
+    const pinX = points.X1.cx - 52;
+    assert.ok(points.R1.cy < points.X1.cy && points.R3.cy > points.X1.cy);
+    for (const name of ['R1', 'R3']) {
+        const { cx, cy } = points[name];
+        assert.ok(layout.wires.some(([x1, y1, x2, y2]) => x1 > cx && x2 === pinX && y1 === cy && y2 === cy));
+    }
+    assert.ok(layout.dots.some(([x, y]) => x === points.R4.cx && y === points.R3.cy));
+    assert.ok(layout.wires.some(([x1, , x2, y2]) => x1 === points.R4.cx && x2 === x1 && y2 === layout.ground.y));
+    const reordered = source.replace('V1 in1 0 DC 1.2', 'V2 in2 0 DC 1.5').replace('V2 in2 0 DC 1.5\nR3', 'V1 in1 0 DC 1.2\nR3');
+    assert.deepEqual(parseCircuit(reordered).layout, layout);
+    assert.match(renderCircuit(source), />X1 OPAMP<\/tspan>/);
+});
+
+test('反相求和运放将各路输入电阻接到同一条反馈母线', () => {
+    const source = `.subckt OPAMP vp vn out
+    E1 out 0 vp vn 1e6
+.ends OPAMP
+V1 in1 0 DC 1
+R1 in1 vn 10k
+V2 in2 0 DC 2
+R2 in2 vn 10k
+V3 in3 0 DC 3
+R3 in3 vn 10k
+R4 vn out 10k
+X1 0 vn out OPAMP
+.control
+    op
+    print v(in1) v(in2) v(in3) v(vn) v(out)
+.endc
+.end`;
+    const { layout, netlist } = parseCircuit(source);
+    const points = Object.fromEntries(layout.components.map(c => [c.name, c]));
+    assert.deepEqual(Object.keys(points).sort(), ['R1', 'R2', 'R3', 'R4', 'V1', 'V2', 'V3', 'X1']);
+    assert.deepEqual(netlist.nets.find(net => net.name === 'vn').pins, ['R1.2', 'R2.2', 'R3.2', 'R4.1', 'X1.vn']);
+    assert.ok(points.R1.cy < points.R2.cy && points.R2.cy < points.R3.cy);
+    const junctionX = layout.labels.find(label => label.text === 'vn').x - 10;
+    assert.ok(layout.wires.some(([x1, y1, x2, y2]) =>
+        x1 === junctionX && x2 === junctionX && y1 === points.R1.cy && y2 === points.R3.cy));
+    for (const name of ['R2', 'R3']) {
+        assert.ok(layout.wires.some(([x1, y1, x2, y2]) =>
+            x1 > points[name].cx && x2 === junctionX && y1 === points[name].cy && y2 === y1));
+    }
+    assert.ok(layout.dots.some(([x, y]) => x === junctionX && y === points.R2.cy));
+    assert.ok(layout.labels.some(label => label.text === 'in3'));
+    assert.match(renderCircuit(source), />V3 3 V<\/tspan>/);
+    assert.throws(() => parseCircuit(source.replace('R2 in2 vn 10k\n', '')), /第 6 行.*V2.*输入电阻/);
+});
+
+test('电压跟随器直接回授，并保留独立参考支路', () => {
+    const source = `.subckt OPAMP vp vn out
+    E1 out 0 vp vn 1e6
+.ends OPAMP
+V1 src 0 DC 0 SIN(0 1 1k)
+R1 src in 10k
+X1 in out out OPAMP
+R2 out 0 100
+R3 src ref 10k
+R4 ref 0 100
+.control
+    tran 1u 3m
+    plot v(src) v(out) v(ref)
+.endc
+.end`;
+    const { layout, netlist } = parseCircuit(source);
+    assert.deepEqual(netlist.components.find(c => c.name === 'X1').pins.map(pin => pin.net), ['in', 'out', 'out']);
+    assert.deepEqual(layout.components.map(c => c.name).sort(), ['R1', 'R2', 'R3', 'R4', 'V1', 'X1']);
+    assert.deepEqual(layout.labels.map(label => label.text).sort(), ['in', 'out', 'ref', 'src']);
+    const points = Object.fromEntries(layout.components.map(c => [c.name, c]));
+    assert.ok(points.R3.cx < points.V1.cx && points.V1.cx < points.R1.cx);
+    assert.ok(layout.wires.some(([x1, y1, x2, y2]) =>
+        Math.abs(x1 - (points.X1.cx - 52)) < 0.01 && x2 < x1 && y1 === y2 && y1 < points.X1.cy));
+    assert.ok(layout.wires.some(([x1, y1, x2, y2]) =>
+        x1 === points.R2.cx && x2 === x1 && y1 < points.X1.cy && y2 === points.X1.cy));
+    assert.match(renderCircuit(source), />X1 OPAMP<\/tspan>/);
+    const direct = source.replace('R1 src in 10k\n', '').replace('X1 in out', 'X1 src out')
+        .replace('R2 out 0 100\nR3 src ref 10k\nR4 ref 0 100\n', '');
+    assert.deepEqual(parseCircuit(direct).layout.components.map(c => c.name), ['X1', 'V1']);
+});
+
+test('参数化单极点运放忽略参数并正确绘制非反相接法', () => {
+    const source = `.subckt OPAMP vp vn out params: AOL=100k GBW=10Meg ROUT=10
+    E1 n1 0 vp vn {AOL}
+    R1 n1 n2 1k
+    C1 n2 0 {AOL/(6.283185307*1k*GBW)}
+    E2 n3 0 n2 0 1
+    R2 n3 out {ROUT}
+.ends OPAMP
+V1 in 0 DC 0 SIN(0 100m 1k) AC 1
+R1 vn 0 1k
+R2 vn out 9k
+X1 in vn out OPAMP AOL=100k GBW=10Meg
+.control
+    tran 1u 3m
+    plot v(in) v(out)
+.endc
+.end`;
+    const { layout, netlist } = parseCircuit(source);
+    assert.deepEqual(netlist.components.find(c => c.name === 'X1').pins, [
+        { name: 'vp', net: 'in' }, { name: 'vn', net: 'vn' }, { name: 'out', net: 'out' }
+    ]);
+    assert.deepEqual(layout.components.map(c => c.name), ['X1', 'V1', 'R1', 'R2']);
+    const points = Object.fromEntries(layout.components.map(c => [c.name, c]));
+    const inputPinX = points.X1.cx - 52;
+    const plusWire = layout.wires.find(([x1, y1, x2, y2]) =>
+        x1 === points.V1.cx && x2 === inputPinX && y1 === y2);
+    assert.ok(plusWire && plusWire[1] > points.X1.cy);
+    const minusWire = layout.wires.find(([x1, y1, x2, y2]) =>
+        x1 === points.R1.cx && x2 === inputPinX && y1 === y2);
+    assert.ok(minusWire && minusWire[1] < points.X1.cy);
+    assert.ok(layout.wires.some(([x1, , x2, y2]) => x1 === points.R1.cx && x2 === x1 && y2 === layout.ground.y));
+    const differentValues = source.replace('params: AOL=100k GBW=10Meg ROUT=10', 'AOL = 200k GBW = 20Meg ROUT = 20')
+        .replace('OPAMP AOL=100k GBW=10Meg\n', 'OPAMP params: AOL = 300k\n+ GBW=30Meg\n');
+    assert.deepEqual(parseCircuit(differentValues).layout, layout);
+    assert.match(renderCircuit(source), />X1 OPAMP<\/tspan>/);
+});
+
 test('独立 .subckt 渲染内部器件，VSS 以普通端口接到底部母线', () => {
     const source = `.subckt dut VSS Vop Von
 C Von VSS 10p

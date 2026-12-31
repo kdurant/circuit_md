@@ -6263,30 +6263,187 @@ function isOpampMacro(parsed, e1, e2, bottom) {
   const pole = e2.nodes[2];
   return e1.nodes[1] === bottom && e1.nodes[2] === bottom && e2.nodes[1] === bottom && e2.nodes[3] === bottom && resistor.some((c) => c.n1 === e1.nodes[0] && c.n2 === pole || c.n2 === e1.nodes[0] && c.n1 === pole) && capacitors.some((c) => c.n1 === pole && c.n2 === bottom || c.n2 === pole && c.n1 === bottom);
 }
-function layoutOpampAmplifier(parsed, e1, e2, bottom) {
-  const { components } = parsed;
-  const other = components.filter((c) => c.kind !== "E" && c.kind !== "R" && c.kind !== "C");
-  const resistors = components.filter((c) => c.kind === "R");
-  const capacitors = components.filter((c) => c.kind === "C");
-  const pole = e2.nodes[2];
-  const rp = resistors.find((c) => c.n1 === e1.nodes[0] && c.n2 === pole || c.n2 === e1.nodes[0] && c.n1 === pole);
-  const cp = capacitors.find((c) => c.n1 === pole && c.n2 === bottom || c.n2 === pole && c.n1 === bottom);
-  const v = other.find((c) => c.kind === "V");
-  if (!v || !rp || !cp) fail(e1.line, "\u8FD0\u653E\u5B8F\u6A21\u578B\u7F3A\u5C11\u8F93\u5165\u7535\u6E90\u6216\u5185\u90E8\u6781\u70B9\u5143\u4EF6");
-  const inputNode = v.n1 === bottom ? v.n2 : v.n1;
-  const invNode = e1.nodes[3], outNode = e2.nodes[0];
-  const isBetween = (c, a, b) => c.n1 === a && c.n2 === b || c.n1 === b && c.n2 === a;
-  const rin = resistors.find((c) => isBetween(c, invNode, inputNode));
-  const rf = resistors.find((c) => isBetween(c, invNode, outNode));
-  const rl = resistors.find((c) => isBetween(c, outNode, bottom));
-  if (!rin || !rf || !rl) fail(e1.line, "\u53CD\u76F8\u8FD0\u653E\u7535\u8DEF\u7F3A\u5C11\u8F93\u5165\u7535\u963B\u3001\u53CD\u9988\u7535\u963B\u6216\u8D1F\u8F7D\u7535\u963B");
+function layoutVoltageFollower(components, opamp, source, sourceNode, bottom) {
+  const [inputNode, , outputNode] = opamp.opampNodes;
+  if (source.n1 !== bottom && source.n2 !== bottom || sourceNode === bottom || inputNode === bottom || outputNode === bottom || [inputNode, sourceNode].includes(outputNode)) {
+    fail(opamp.line, "\u7535\u538B\u8DDF\u968F\u5668\u9700\u8981\u63A5\u5730\u7684\u8F93\u5165\u7535\u6E90\u548C\u72EC\u7ACB\u7684\u8F93\u5165\u3001\u8F93\u51FA\u8282\u70B9");
+  }
+  const isResistorBetween = (c, a, b) => c.kind === "R" && (c.n1 === a && c.n2 === b || c.n1 === b && c.n2 === a);
+  const inputResistor = inputNode === sourceNode ? void 0 : requireComponent(opamp.line, components.find((c) => isResistorBetween(c, sourceNode, inputNode)), "\u8DDF\u968F\u5668\u8F93\u5165\u4E32\u8054\u7535\u963B");
+  const load = components.find((c) => isResistorBetween(c, outputNode, bottom));
+  const remaining = components.filter((c) => ![opamp, source, inputResistor, load].includes(c));
+  let reference2;
+  for (const upper of remaining) {
+    if (upper.kind !== "R" || upper.n1 !== sourceNode && upper.n2 !== sourceNode) continue;
+    const node = upper.n1 === sourceNode ? upper.n2 : upper.n1;
+    if ([bottom, sourceNode, inputNode, outputNode].includes(node)) continue;
+    const lower = remaining.find((c) => isResistorBetween(c, node, bottom));
+    if (lower) {
+      reference2 = { upper, lower, node };
+      break;
+    }
+  }
+  const extra = remaining.find((c) => c !== reference2?.upper && c !== reference2?.lower);
+  if (extra) fail(extra.line, `\u7535\u538B\u8DDF\u968F\u5668\u5E03\u5C40\u6682\u4E0D\u652F\u6301\u989D\u5916\u652F\u8DEF ${extra.name}`);
   const canvas = createCanvas();
-  const groundY = 500;
-  const opX = 400, opY = 205;
+  const groundY = 460, feedbackY = 90;
+  const sourceX = 250, outputX = 790, referenceX = 70;
   const op = canvas.add(
+    opamp.name,
     "OPAMP",
+    `${opamp.name} ${opamp.model}`,
+    590,
+    205,
+    0,
+    { labelX: 0, labelY: -44, labelAnchor: "middle" }
+  );
+  const plusPin = canvas.pin(op, "IN+"), minusPin = canvas.pin(op, "IN-"), outPin = canvas.pin(op, "OUT");
+  const inputY = plusPin.y;
+  const sourcePoint = canvas.add(
+    source.name,
+    "V",
+    source.value,
+    sourceX,
+    (inputY + groundY) / 2,
+    sourceAngle(source, sourceNode)
+  );
+  const sourceTop = canvas.pin(sourcePoint, source.n1 === sourceNode ? 1 : 2);
+  const sourceBottom = canvas.pin(sourcePoint, source.n1 === sourceNode ? 2 : 1);
+  canvas.segment(sourceX, inputY, sourceX, sourceTop.y);
+  canvas.segment(sourceX, sourceBottom.y, sourceX, groundY);
+  function drawResistor(resistor, x1, y1, x2, y2) {
+    const point = canvas.add(resistor.name, "R", resistor.value, (x1 + x2) / 2, (y1 + y2) / 2, x1 === x2 ? 90 : 0);
+    const first = canvas.pin(point, 1), second = canvas.pin(point, 2);
+    canvas.segment(x1, y1, first.x, first.y);
+    canvas.segment(second.x, second.y, x2, y2);
+  }
+  if (inputResistor) {
+    drawResistor(inputResistor, sourceX, inputY, plusPin.x, inputY);
+    canvas.node(inputNode, plusPin.x - 54, inputY, { labelOffsetY: 22, dot: false });
+  } else {
+    canvas.segment(sourceX, inputY, plusPin.x, inputY);
+  }
+  canvas.node(sourceNode, sourceX, inputY, { labelOffsetY: -12, dot: Boolean(reference2) });
+  if (reference2) {
+    drawResistor(reference2.upper, referenceX, inputY, sourceX, inputY);
+    drawResistor(reference2.lower, referenceX, inputY, referenceX, groundY);
+    canvas.node(reference2.node, referenceX, inputY, { labelOffsetY: -12, dot: false });
+  }
+  const feedbackX = minusPin.x - 30;
+  canvas.path([
+    [minusPin.x, minusPin.y],
+    [feedbackX, minusPin.y],
+    [feedbackX, feedbackY],
+    [outputX, feedbackY],
+    [outputX, outPin.y],
+    [outPin.x, outPin.y]
+  ]);
+  if (load) drawResistor(load, outputX, outPin.y, outputX, groundY);
+  canvas.node(outputNode, outputX, outPin.y, { dot: Boolean(load) });
+  const groundStart = reference2 ? referenceX : sourceX;
+  const groundEnd = load ? outputX : sourceX;
+  if (groundStart !== groundEnd) canvas.segment(groundStart, groundY, groundEnd, groundY);
+  const block2 = canvas.finish({
+    ground: { x: sourceX, y: groundY },
+    top: { x: sourceX, y: inputY },
+    bottomSpan: [groundStart, groundEnd]
+  });
+  block2.hideTopLabel = true;
+  return block2;
+}
+function findSeriesInput(components, source, start, end) {
+  const path = [];
+  const visited = /* @__PURE__ */ new Set();
+  let node = start;
+  let previous = source;
+  while (node !== end) {
+    if (visited.has(node)) return [];
+    visited.add(node);
+    const next = components.filter((c) => c !== previous && c.nodes.includes(node));
+    if (next.length !== 1 || !["R", "C"].includes(next[0].kind)) return [];
+    const component = next[0];
+    node = component.n1 === node ? component.n2 : component.n1;
+    path.push({ component, node });
+    previous = component;
+  }
+  return path;
+}
+function layoutOpampAmplifier(parsed, opamp, bottom) {
+  const { components } = parsed;
+  const [plusNode, invNode, outNode] = opamp.opampNodes;
+  const isInstance = opamp.type === "X";
+  const resistors = components.filter((c) => c.kind === "R");
+  const voltageSources = components.filter((c) => c.kind === "V");
+  const v = requireComponent(opamp.line, voltageSources[0], "\u8F93\u5165\u7535\u6E90");
+  const inputNode = v.n1 === bottom ? v.n2 : v.n1;
+  if (isInstance && invNode === outNode) return layoutVoltageFollower(components, opamp, v, inputNode, bottom);
+  const nonInverting = isInstance && plusNode === inputNode;
+  const differential = isInstance && plusNode !== bottom && !nonInverting;
+  if (isInstance && (v.n1 !== bottom && v.n2 !== bottom || (/* @__PURE__ */ new Set([bottom, inputNode, invNode, outNode])).size !== 4)) {
+    fail(opamp.line, "\u8FD0\u653E\u5B9E\u4F8B\u9700\u8981\u63A5\u5730\u7684\u8F93\u5165\u7535\u6E90\u548C\u72EC\u7ACB\u7684\u53CD\u76F8\u8F93\u5165\u3001\u8F93\u51FA\u8282\u70B9");
+  }
+  const isBetween = (c, a, b) => c.n1 === a && c.n2 === b || c.n1 === b && c.n2 === a;
+  const allowRc = isInstance && !nonInverting && !differential;
+  const sources = isInstance && !nonInverting ? voltageSources : [v];
+  const inputSources = sources.map((source) => ({ source, node: source.n1 === bottom ? source.n2 : source.n1 }));
+  const inputs = inputSources.map((input) => {
+    const resistor = resistors.find((c) => isBetween(c, invNode, nonInverting ? bottom : input.node));
+    return { ...input, path: allowRc ? findSeriesInput(components, input.source, input.node, invNode) : resistor ? [{ component: resistor, node: invNode }] : [] };
+  }).filter((input) => !differential || input.path.length);
+  const plusInput = differential ? inputSources.map((input) => ({
+    ...input,
+    resistor: resistors.find((c) => isBetween(c, plusNode, input.node))
+  })).find((input) => input.resistor) : void 0;
+  const divider = differential ? resistors.find((c) => isBetween(c, plusNode, bottom)) : void 0;
+  const rf = resistors.find((c) => isBetween(c, invNode, outNode));
+  const feedback = allowRc ? components.filter((c) => ["R", "C"].includes(c.kind) && isBetween(c, invNode, outNode)) : rf ? [rf] : [];
+  const rl = resistors.find((c) => isBetween(c, outNode, bottom));
+  if (differential && (inputs.length !== 1 || !plusInput || !divider || (/* @__PURE__ */ new Set([plusNode, invNode, outNode])).size !== 3)) {
+    fail(opamp.line, "\u5DEE\u5206\u8FD0\u653E\u9700\u8981\u4E24\u8DEF\u72EC\u7ACB\u8F93\u5165\u7535\u963B\u4E0E\u540C\u76F8\u7AEF\u5BF9\u5730\u5206\u538B\u7535\u963B");
+  }
+  if (!inputs[0].path.length || !feedback.length || !isInstance && !rl) fail(
+    opamp.line,
+    nonInverting ? "\u975E\u53CD\u76F8\u8FD0\u653E\u7535\u8DEF\u7F3A\u5C11\u5206\u538B\u7535\u963B\u6216\u53CD\u9988\u7535\u963B" : isInstance ? "\u53CD\u76F8\u8FD0\u653E\u7535\u8DEF\u7F3A\u5C11 R/C \u8F93\u5165\u652F\u8DEF\u6216\u53CD\u9988\u652F\u8DEF" : "\u53CD\u76F8\u8FD0\u653E\u7535\u8DEF\u7F3A\u5C11\u8F93\u5165\u7535\u963B\u3001\u53CD\u9988\u7535\u963B\u6216\u8D1F\u8F7D\u7535\u963B"
+  );
+  if (isInstance) {
+    const used = /* @__PURE__ */ new Set([opamp, ...feedback, rl, divider, plusInput?.source, plusInput?.resistor]);
+    const knownNodes = /* @__PURE__ */ new Set([bottom, invNode, outNode]);
+    if (differential) knownNodes.add(plusNode);
+    if (plusInput) {
+      const { source, node } = plusInput;
+      if (knownNodes.has(node) || source.n1 !== bottom && source.n2 !== bottom) {
+        fail(source.line, `${source.name} \u5FC5\u987B\u662F\u72EC\u7ACB\u63A5\u5730\u7684\u540C\u76F8\u8F93\u5165\u7535\u6E90`);
+      }
+      knownNodes.add(node);
+    }
+    for (const { source, node, path } of inputs) {
+      if (source.n1 !== bottom && source.n2 !== bottom || knownNodes.has(node) || !path.length) {
+        fail(source.line, `${source.name} \u5FC5\u987B\u63A5\u5730\uFF0C\u5E76\u7ECF\u72EC\u7ACB\u7684\u8F93\u5165\u7535\u963B\u6216\u7535\u5BB9\u8FDE\u63A5\u8FD0\u653E\u8F93\u5165\u7AEF`);
+      }
+      knownNodes.add(node);
+      used.add(source);
+      for (const { component } of path) used.add(component);
+    }
+    const extra = components.find((c) => !used.has(c));
+    if (extra) fail(extra.line, `\u8FD0\u653E\u5E03\u5C40\u6682\u4E0D\u652F\u6301\u989D\u5916\u652F\u8DEF ${extra.name}`);
+  }
+  const canvas = createCanvas();
+  const leftX = 70, inputSpacing = 92;
+  let nextX = nonInverting ? 200 : leftX;
+  const inputColumns = inputs.map(({ source }) => {
+    const x = nextX;
+    nextX += Math.max(120, textWidth(`${source.name} ${source.value}`) + 52);
+    return x;
+  });
+  const differentialSourceX = leftX + Math.max(180, textWidth(`${inputs[0].source.name} ${inputs[0].source.value}`) + 52);
+  const inputWidth = Math.max(215, ...inputs.map(({ path }) => path.length * Math.max(84, ...path.map(({ component }) => textWidth(`${component.name} ${component.value}`) + 32))));
+  const extraWidth = differential ? differentialSourceX - leftX : inputColumns.at(-1) - inputColumns[0] + inputWidth - 215;
+  const groundY = 500 + (inputs.length - 1) * inputSpacing;
+  const opX = 400 + extraWidth, opY = 205;
+  const op = canvas.add(
+    opamp.name,
     "OPAMP",
-    "OPAMP",
+    isInstance ? `${opamp.name} ${opamp.model}` : "OPAMP",
     opX,
     opY,
     0,
@@ -6294,46 +6451,120 @@ function layoutOpampAmplifier(parsed, e1, e2, bottom) {
   );
   const invPin = canvas.pin(op, "IN-"), plusPin = canvas.pin(op, "IN+"), outPin = canvas.pin(op, "OUT");
   const rowY = invPin.y;
-  const vx = 70;
-  const source = canvas.add(v.name, "V", v.value, vx, (rowY + groundY) / 2, 90);
-  const vp1 = canvas.pin(source, "1"), vp2 = canvas.pin(source, "2");
-  const vPositive = v.n1 === bottom ? vp2 : vp1;
-  const vNegative = v.n1 === bottom ? vp1 : vp2;
-  const inNode = { x: vx, y: rowY };
-  if (vPositive.y !== rowY) canvas.segment(vx, rowY, vx, vPositive.y);
-  canvas.segment(vx, vNegative.y, vx, groundY);
-  const invX = 285;
-  const rinPoint = canvas.add(rin.name, "R", rin.value, (vx + invX) / 2, rowY, 0);
-  const rin1 = canvas.pin(rinPoint, "1"), rin2 = canvas.pin(rinPoint, "2");
-  canvas.segment(vx, rowY, rin1.x, rowY);
-  canvas.segment(rin2.x, rowY, invPin.x, invPin.y);
+  const invX = 285 + extraWidth;
+  const vx = inputColumns[0];
+  const inputY = nonInverting ? plusPin.y : rowY;
+  const inNode = { x: vx, y: inputY };
+  function drawInputSource({ source, node }, x, y) {
+    const point = canvas.add(source.name, "V", source.value, x, (y + groundY) / 2, sourceAngle(source, node));
+    const sourceTop = canvas.pin(point, source.n1 === node ? 1 : 2);
+    const sourceBottom = canvas.pin(point, source.n1 === node ? 2 : 1);
+    canvas.segment(x, y, x, sourceTop.y);
+    canvas.segment(x, sourceBottom.y, x, groundY);
+  }
+  for (const [index, input] of inputs.entries()) {
+    const { node, path } = input;
+    const x = inputColumns[index], y = inputY + index * inputSpacing;
+    drawInputSource(input, x, y);
+    if (nonInverting) continue;
+    const step = (invX - x) / path.length;
+    for (const [position, entry] of path.entries()) {
+      const startX = x + position * step, last = position === path.length - 1;
+      const endX = last ? index === 0 ? invPin.x : invX : startX + step;
+      const { name, kind, value } = entry.component;
+      const point = canvas.add(name, kind, value, startX + step / 2, y, 0);
+      canvas.segment(startX, y, canvas.pin(point, 1).x, y);
+      canvas.segment(canvas.pin(point, 2).x, y, endX, y);
+      if (!last) canvas.node(entry.node, endX, y, { labelOffsetY: 22, dot: false });
+    }
+    if (differential) canvas.node(node, x, y, { labelOffsetY: -12, dot: false });
+    if (index > 0) {
+      canvas.dot(x, groundY);
+      canvas.node(node, x, y, { labelOffsetY: -10, dot: false });
+      if (index < inputs.length - 1) canvas.dot(invX, y);
+    }
+  }
+  let groundX = nonInverting ? vx : plusPin.x;
+  if (plusInput) {
+    const plusY = plusPin.y;
+    const dividerX = plusPin.x - 56;
+    drawInputSource(plusInput, differentialSourceX, plusY);
+    const inputResistor = canvas.add(
+      plusInput.resistor.name,
+      "R",
+      plusInput.resistor.value,
+      (differentialSourceX + dividerX) / 2,
+      plusY,
+      0
+    );
+    canvas.segment(differentialSourceX, plusY, canvas.pin(inputResistor, 1).x, plusY);
+    canvas.segment(canvas.pin(inputResistor, 2).x, plusY, plusPin.x, plusY);
+    const dividerPoint = canvas.add(divider.name, "R", divider.value, dividerX, (plusY + groundY) / 2, 90);
+    canvas.segment(dividerX, plusY, dividerX, canvas.pin(dividerPoint, 1).y);
+    canvas.segment(dividerX, canvas.pin(dividerPoint, 2).y, dividerX, groundY);
+    canvas.dot(differentialSourceX, groundY);
+    canvas.dot(dividerX, plusY);
+    canvas.node(plusInput.node, differentialSourceX, plusY, { labelOffsetY: 22, dot: false });
+    canvas.node(plusNode, dividerX, plusY, { labelOffsetY: 22, dot: false });
+    canvas.node(invNode, invX, rowY, { labelOffsetY: -10, dot: false });
+    groundX = dividerX;
+  } else if (nonInverting) {
+    const { component: resistor } = inputs[0].path[0];
+    const rinPoint = canvas.add(resistor.name, "R", resistor.value, leftX, (rowY + groundY) / 2, 90);
+    const rin1 = canvas.pin(rinPoint, "1"), rin2 = canvas.pin(rinPoint, "2");
+    canvas.segment(vx, inputY, plusPin.x, plusPin.y);
+    canvas.path([[rin1.x, rin1.y], [leftX, rowY], [invPin.x, invPin.y]]);
+    canvas.segment(rin2.x, rin2.y, leftX, groundY);
+  } else {
+    if (inputs.length > 1) {
+      canvas.segment(invX, rowY, invX, rowY + (inputs.length - 1) * inputSpacing);
+      canvas.node(invNode, invX, rowY + inputSpacing, { labelOffsetY: -10, dot: false });
+    }
+    canvas.segment(plusPin.x, plusPin.y, plusPin.x, groundY);
+  }
   canvas.dot(invX, rowY);
   const fbY = 90;
-  const outX = 600, outY = outPin.y;
-  const fbPoint = canvas.add(rf.name, "R", rf.value, (invX + outX) / 2, fbY, 0);
-  const rf1 = canvas.pin(fbPoint, "1"), rf2 = canvas.pin(fbPoint, "2");
-  canvas.path([[invX, rowY], [invX, fbY], [rf1.x, fbY]]);
-  canvas.path([[rf2.x, fbY], [outX, fbY], [outX, outY]]);
+  const outX = opX + 200, outY = outPin.y;
+  const topFeedbackY = fbY - (feedback.length - 1) * 54;
+  canvas.segment(invX, rowY, invX, topFeedbackY);
+  canvas.segment(outX, topFeedbackY, outX, outY);
+  for (const [index, { name, kind, value }] of feedback.entries()) {
+    const y = fbY - index * 54;
+    const point = canvas.add(name, kind, value, (invX + outX) / 2, y, 0);
+    canvas.segment(invX, y, canvas.pin(point, 1).x, y);
+    canvas.segment(canvas.pin(point, 2).x, y, outX, y);
+    if (y !== topFeedbackY) {
+      canvas.dot(invX, y);
+      canvas.dot(outX, y);
+    }
+  }
   canvas.segment(outPin.x, outPin.y, outX, outY);
   canvas.dot(outX, outY);
-  const rlPoint = canvas.add(rl.name, "R", rl.value, outX, (outY + groundY) / 2, 90);
-  const rl1 = canvas.pin(rlPoint, "1"), rl2 = canvas.pin(rlPoint, "2");
-  canvas.path([[outX, outY], [outX, rl1.y]]);
-  canvas.path([[rl2.x, rl2.y], [outX, groundY]]);
-  canvas.path([[plusPin.x, plusPin.y], [plusPin.x, groundY]]);
-  canvas.segment(vx, groundY, outX, groundY);
-  for (const x of [plusPin.x, outX]) if (x > vx && x < outX) canvas.dot(x, groundY);
-  const groundX = plusPin.x;
-  canvas.dot(groundX, groundY);
-  canvas.node("out", outX, outY);
-  return canvas.finish({ ground: { x: groundX, y: groundY }, top: inNode, bottomSpan: [vx, outX], topSpan: [vx, outX] });
+  if (rl) {
+    const rlPoint = canvas.add(rl.name, "R", rl.value, outX, (outY + groundY) / 2, 90);
+    const rl1 = canvas.pin(rlPoint, "1"), rl2 = canvas.pin(rlPoint, "2");
+    canvas.path([[outX, outY], [outX, rl1.y]]);
+    canvas.path([[rl2.x, rl2.y], [outX, groundY]]);
+  }
+  const groundEnd = rl ? outX : groundX;
+  canvas.segment(leftX, groundY, groundEnd, groundY);
+  canvas.node(outNode, outX, outY);
+  const block2 = canvas.finish({ ground: { x: groundX, y: groundY }, top: inNode, bottomSpan: [leftX, groundEnd], topSpan: [vx, outX] });
+  if (differential) block2.hideTopLabel = true;
+  return block2;
 }
 function layoutControlled(parsed, top, bottom) {
   const { components } = parsed;
   const sources = components.filter((c) => c.kind === "E");
   if (sources.length !== 2) fail(components[0].line, "\u542B\u53D7\u63A7\u6E90\u7684\u81EA\u52A8\u5E03\u5C40\u5F53\u524D\u652F\u6301\u4E24\u7EA7 E \u6E90\u7EA7\u8054\u7535\u8DEF");
   const [e1, e2] = sources;
-  if (isOpampMacro(parsed, e1, e2, bottom)) return layoutOpampAmplifier(parsed, e1, e2, bottom);
+  if (isOpampMacro(parsed, e1, e2, bottom)) {
+    return layoutOpampAmplifier(parsed, {
+      name: "OPAMP",
+      line: e1.line,
+      opampNodes: [bottom, e1.nodes[3], e2.nodes[0]]
+    }, bottom);
+  }
   const other = components.filter((c) => c.kind !== "E");
   const isBetween = (c, a, b) => c.n1 === a && c.n2 === b || c.n1 === b && c.n2 === a;
   const has2 = (c, node) => c.n1 === node || c.n2 === node;
@@ -6436,6 +6667,8 @@ function layoutTwoPinFallback(parsed, bottom) {
   return layoutBridge(parsed, bottom) ?? layoutLayeredNetwork(parsed, bottom);
 }
 function layoutAdvanced(parsed, top, bottom) {
+  const opamp = parsed.components.find((component) => component.kind === "OPAMP");
+  if (opamp) return layoutOpampAmplifier(parsed, opamp, bottom);
   const currentControlledSource = parsed.components.find((component) => component.kind === "F");
   if (currentControlledSource) fail(currentControlledSource.line, "\u542B\u6D41\u63A7\u7535\u6D41\u6E90 F \u548C\u591A\u7AEF\u5668\u4EF6\u7684\u6DF7\u5408\u7535\u8DEF\u6682\u4E0D\u652F\u6301\u81EA\u52A8\u5E03\u5C40");
   const kinds = new Set(parsed.components.map((c) => c.kind));
@@ -6538,17 +6771,11 @@ function leadingCaption(source) {
   }
   return comments;
 }
-function parseNetlist(source) {
-  const statements = preprocess(source);
+function createScope() {
   const components = [];
   const nodeOrder = [];
   const nodeSet = /* @__PURE__ */ new Set();
   const names = /* @__PURE__ */ new Set();
-  const modelTypes = /* @__PURE__ */ new Map();
-  const comments = leadingCaption(source);
-  let title = "";
-  let subcircuit;
-  let inSubcircuit = false;
   const portNames = /* @__PURE__ */ new Map();
   const normalizePin = (token) => portNames.get(token.toUpperCase()) ?? normalizeNode(token);
   const addNode = (node) => {
@@ -6557,6 +6784,55 @@ function parseNetlist(source) {
       nodeOrder.push(node);
     }
   };
+  return { components, nodeOrder, nodeSet, names, portNames, normalizePin, addNode };
+}
+function getPositionalTokens(tokens) {
+  const start = tokens.findIndex((token, index) => /^params?:/i.test(token) || token.includes("=") || tokens[index + 1]?.startsWith("="));
+  return start === -1 ? tokens : tokens.slice(0, start);
+}
+function findOpampPorts(subcircuit) {
+  const { ports, scope: { components } } = subcircuit;
+  if (ports.length !== 3 || ports.includes("GND")) return;
+  const inputStage = components.find((c) => c.type === "E" && c.n2 === "GND" && c.n3 !== c.n4 && ports.includes(c.n3) && ports.includes(c.n4));
+  if (!inputStage) return;
+  const outputPort = ports.find((port) => port !== inputStage.n3 && port !== inputStage.n4);
+  const opampPorts = [inputStage.n3, inputStage.n4, outputPort];
+  if (components.length === 1 && inputStage.n1 === outputPort) return opampPorts;
+  const outputStage = components.find((c) => c !== inputStage && c.type === "E" && c.n2 === "GND" && c.n4 === "GND");
+  if (components.length !== 5 || !outputStage) return;
+  const internalNodes = [inputStage.n1, outputStage.n3, outputStage.n1];
+  if (new Set(internalNodes).size !== 3 || internalNodes.some((node) => node === "GND" || ports.includes(node))) return;
+  const hasBranch = (type, a, b) => components.some((c) => c.type === type && (c.n1 === a && c.n2 === b || c.n1 === b && c.n2 === a));
+  if (hasBranch("R", inputStage.n1, outputStage.n3) && hasBranch("C", outputStage.n3, "GND") && hasBranch("R", outputStage.n1, outputPort)) return opampPorts;
+}
+function resolveOpampInstances(components, subcircuit) {
+  const instances = components.filter((component) => component.type === "X");
+  if (!instances.length && subcircuit) fail2(subcircuit.line, "\u6682\u4E0D\u652F\u6301\u672A\u5B9E\u4F8B\u5316\u7684\u9876\u5C42\u5668\u4EF6\u4E0E\u5B50\u7535\u8DEF\u5B9A\u4E49\u6DF7\u5408");
+  if (instances.length > 1) fail2(instances[1].line, "\u81EA\u52A8\u5E03\u5C40\u5F53\u524D\u4EC5\u652F\u6301\u4E00\u4E2A\u8FD0\u653E\u5B9E\u4F8B");
+  for (const instance of instances) {
+    if (!subcircuit || instance.model.toUpperCase() !== subcircuit.name.toUpperCase()) {
+      fail2(instance.line, `${instance.name} \u5F15\u7528\u4E86\u672A\u5B9A\u4E49\u7684\u5B50\u7535\u8DEF ${instance.model}`);
+    }
+    if (instance.nodes.length !== subcircuit.ports.length) {
+      fail2(instance.line, `${instance.name} \u7684\u8282\u70B9\u6570\u4E0E .subckt ${subcircuit.name} \u7684\u7AEF\u53E3\u6570\u4E0D\u5339\u914D`);
+    }
+    const opampPorts = findOpampPorts(subcircuit);
+    if (!opampPorts) fail2(instance.line, `${instance.name} \u4E0D\u7B26\u5408\u4E09\u7AEF\u7406\u60F3\u8FD0\u653E\u6216\u5E26\u8F93\u51FA\u7535\u963B\u7684\u5355\u6781\u70B9\u8FD0\u653E\u6A21\u578B`);
+    instance.kind = "OPAMP";
+    instance.model = subcircuit.name;
+    instance.value = subcircuit.name;
+    instance.pinNames = subcircuit.ports;
+    instance.opampNodes = opampPorts.map((port) => instance.nodes[subcircuit.ports.indexOf(port)]);
+  }
+}
+function parseNetlist(source) {
+  const statements = preprocess(source);
+  const main = createScope();
+  const modelTypes = /* @__PURE__ */ new Map();
+  const comments = leadingCaption(source);
+  let title = "";
+  let subcircuit;
+  let inSubcircuit = false;
   let inControl = false;
   for (const entry of statements) {
     if (entry.comment) continue;
@@ -6574,17 +6850,18 @@ function parseNetlist(source) {
       const command = text2.split(/\s+/)[0].toLowerCase();
       if (command === ".end") break;
       if (command === ".subckt") {
-        if (subcircuit || components.length) fail2(line, "\u6682\u4E0D\u652F\u6301\u9876\u5C42\u5668\u4EF6\u4E0E\u5B50\u7535\u8DEF\u6DF7\u5408\u3001\u591A\u4E2A\u6216\u5D4C\u5957\u7684 .subckt \u5B9A\u4E49");
+        if (subcircuit) fail2(line, "\u6682\u4E0D\u652F\u6301\u591A\u4E2A\u6216\u5D4C\u5957\u7684 .subckt \u5B9A\u4E49");
         const [, name2, ...ports] = splitSpiceTokens(text2);
         if (!name2) fail2(line, ".subckt \u7F3A\u5C11\u5B50\u7535\u8DEF\u540D\u79F0");
-        for (const port of ports) {
-          if (/^(?:params:|param:)$|=/.test(port.toLowerCase())) fail2(line, "\u6682\u4E0D\u652F\u6301 .subckt \u7AEF\u53E3\u5217\u8868\u4E2D\u7684\u53C2\u6570\u58F0\u660E");
+        const scope = createScope();
+        const { portNames } = scope;
+        for (const port of getPositionalTokens(ports)) {
           const node = normalizeNode(port);
           const key = node.toUpperCase();
           if (portNames.has(key)) fail2(line, `.subckt \u7AEF\u53E3 ${port} \u91CD\u590D`);
           portNames.set(key, node);
         }
-        subcircuit = { name: name2, ports: [...portNames.values()], line };
+        subcircuit = { name: name2, ports: [...portNames.values()], line, scope };
         inSubcircuit = true;
         continue;
       }
@@ -6612,20 +6889,28 @@ function parseNetlist(source) {
       if (!ignoredDirectives.test(command)) fail2(line, `\u65E0\u6CD5\u8BC6\u522B\u7684 SPICE \u6307\u4EE4 ${text2.split(/\s+/)[0]}`);
       continue;
     }
-    if (subcircuit && !inSubcircuit) fail2(line, "\u6682\u4E0D\u652F\u6301\u9876\u5C42\u5668\u4EF6\u4E0E\u5B50\u7535\u8DEF\u5B9A\u4E49\u6DF7\u5408");
+    const { components: components2, names, normalizePin, addNode } = inSubcircuit ? subcircuit.scope : main;
     const tokens = splitSpiceTokens(text2);
     const name = tokens[0];
     const type = name[0].toUpperCase();
-    if (!supported.has(type)) fail2(line, `\u6682\u4E0D\u652F\u6301\u7684 SPICE \u5143\u4EF6 ${name}`);
+    if (!supported.has(type) && (type !== "X" || inSubcircuit)) fail2(line, `\u6682\u4E0D\u652F\u6301\u7684 SPICE \u5143\u4EF6 ${name}`);
     if (tokens.length < 4) fail2(line, `${name} \u7684 SPICE \u8BED\u53E5\u4E0D\u5B8C\u6574\uFF0C\u5E94\u4E3A ${type} \u4F4D\u53F7 \u8282\u70B91 \u8282\u70B92 \u53C2\u6570`);
     if (names.has(name.toLowerCase())) fail2(line, `SPICE \u4F4D\u53F7 ${name} \u91CD\u590D`);
     names.add(name.toLowerCase());
+    if (type === "X") {
+      const positional = getPositionalTokens(tokens.slice(1));
+      if (positional.length < 3) fail2(line, `${name} \u7684 X \u5B9E\u4F8B\u7F3A\u5C11\u8282\u70B9\u6216\u5B50\u7535\u8DEF\u540D\u79F0`);
+      const nodes = positional.slice(0, -1).map(normalizePin);
+      nodes.forEach(addNode);
+      components2.push({ name, type, model: positional.at(-1), nodes, n1: nodes[0], n2: nodes[1], line, order: components2.length });
+      continue;
+    }
     if (type === "Q") {
       if (tokens.length < 5) fail2(line, `${name} \u7684 BJT \u8BED\u53E5\u5E94\u4E3A Q \u4F4D\u53F7 \u96C6\u7535\u6781 \u57FA\u6781 \u53D1\u5C04\u6781 \u6A21\u578B`);
       const nodes = tokens.slice(1, 4).map(normalizePin);
       const model = tokens[4];
       nodes.forEach(addNode);
-      components.push({ name, kind: "NPN", type: "Q", model, nodes, pinNames: ["C", "B", "E"], n1: nodes[0], n2: nodes[1], n3: nodes[2], value: model, line, order: components.length });
+      components2.push({ name, kind: "NPN", type: "Q", model, nodes, pinNames: ["C", "B", "E"], n1: nodes[0], n2: nodes[1], n3: nodes[2], value: model, line, order: components2.length });
       continue;
     }
     if (type === "M") {
@@ -6634,14 +6919,14 @@ function parseNetlist(source) {
       if (nodes[3] !== nodes[2]) fail2(line, `\u6682\u4E0D\u652F\u6301 ${name} \u7684\u4F53\u7AEF\u4E0E\u6E90\u7AEF\u5206\u5F00\u8FDE\u63A5`);
       const model = tokens[5];
       [nodes[0], nodes[1], nodes[2]].forEach(addNode);
-      components.push({ name, kind: "NMOS", type: "M", model, nodes: nodes.slice(0, 3), pinNames: ["D", "G", "S"], n1: nodes[0], n2: nodes[1], n3: nodes[2], value: model, line, order: components.length });
+      components2.push({ name, kind: "NMOS", type: "M", model, nodes: nodes.slice(0, 3), pinNames: ["D", "G", "S"], n1: nodes[0], n2: nodes[1], n3: nodes[2], value: model, line, order: components2.length });
       continue;
     }
     if (type === "E") {
       if (tokens.length < 6) fail2(line, `${name} \u7684\u538B\u63A7\u7535\u538B\u6E90\u8BED\u53E5\u5E94\u4E3A E \u4F4D\u53F7 \u8F93\u51FA\u6B63 \u8F93\u51FA\u8D1F \u63A7\u5236\u6B63 \u63A7\u5236\u8D1F \u589E\u76CA`);
       const nodes = tokens.slice(1, 5).map(normalizePin);
       nodes.forEach(addNode);
-      components.push({ name, kind: "E", type: "E", nodes, pinNames: ["N+", "N-", "C+", "C-"], n1: nodes[0], n2: nodes[1], n3: nodes[2], n4: nodes[3], value: tokens[5], line, order: components.length });
+      components2.push({ name, kind: "E", type: "E", nodes, pinNames: ["N+", "N-", "C+", "C-"], n1: nodes[0], n2: nodes[1], n3: nodes[2], n4: nodes[3], value: tokens[5], line, order: components2.length });
       continue;
     }
     const n1 = normalizePin(tokens[1]);
@@ -6661,12 +6946,15 @@ function parseNetlist(source) {
     }
     addNode(n1);
     addNode(n2);
-    const component = { name, kind: type, type, n1, n2, nodes: [n1, n2], pinNames: ["1", "2"], value, line, order: components.length };
+    const component = { name, kind: type, type, n1, n2, nodes: [n1, n2], pinNames: ["1", "2"], value, line, order: components2.length };
     if (controlSource) component.controlSource = controlSource;
-    components.push(component);
+    components2.push(component);
   }
   if (inSubcircuit) fail2(subcircuit.line, `.subckt ${subcircuit.name} \u7F3A\u5C11 .ends`);
+  const standalone = main.components.length ? void 0 : subcircuit;
+  const { components, nodeOrder, nodeSet } = standalone?.scope ?? main;
   if (!components.length) fail2(statements.at(-1)?.line ?? 1, "SPICE \u7F51\u8868\u4E2D\u6CA1\u6709\u53EF\u7ED8\u5236\u7684\u5143\u4EF6");
+  if (!standalone) resolveOpampInstances(components, subcircuit);
   const voltageSources = new Map(components.filter((component) => component.type === "V").map((component) => [component.name.toUpperCase(), component.name]));
   for (const component of components) {
     if (component.type === "Q") component.kind = modelTypes.get(component.model.toUpperCase()) === "PNP" ? "PNP" : "NPN";
@@ -6678,7 +6966,7 @@ function parseNetlist(source) {
       component.value = `${component.value} \xD7 I(${source2})`;
     }
   }
-  return { title, comments, components, nodeOrder, nodeSet, subcircuit };
+  return { title, comments, components, nodeOrder, nodeSet, subcircuit: standalone };
 }
 function buildNetlist({ components, nodeOrder }) {
   const pinsByNode = new Map(nodeOrder.map((node) => [node, []]));
@@ -6688,12 +6976,13 @@ function buildNetlist({ components, nodeOrder }) {
     });
   }
   return {
-    components: components.map(({ name, kind, value, nodes, pinNames, controlSource }) => ({
+    components: components.map(({ name, kind, value, nodes, pinNames, controlSource, model, type }) => ({
       name,
       kind,
       value,
       pins: nodes.map((node, index) => ({ name: pinNames[index], net: node })),
-      ...controlSource ? { controlSource } : {}
+      ...controlSource ? { controlSource } : {},
+      ...type === "X" ? { model } : {}
     })),
     nets: nodeOrder.map((node) => ({ name: node, aliases: [], pins: pinsByNode.get(node).sort() }))
   };
