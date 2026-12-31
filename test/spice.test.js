@@ -487,12 +487,41 @@ test('spice.md 中的 SPICE 电路全部可以正常渲染', () => {
         const { layout } = parseCircuit(block);
         assert.deepEqual(labels, layout.components.map(({ name, kind, value }) =>
             escapeXml(kind === 'OPAMP' ? value : `${name} ${value}`)));
-        if (/Design a non-inverting amplifier|Observe the step response of a non-inverting amplifier/.test(block)) {
+        if (/设计电压增益为 10 的同相放大器|观察同相放大器的阶跃响应/.test(block)) {
             const input = layout.components.find(c => c.name === 'V1');
             assert.equal(input.cx, Math.min(...layout.components.map(c => c.cx)));
             assert.match(svg, /data-kind="OPAMP" transform="rotate\(0\) scale\(1 -1\)"/);
         }
     }
+});
+
+test('BJT 开关、分压偏置、共射旁路与射极跟随器保留全部器件', () => {
+    const text = readFileSync(new URL('../spice.md', import.meta.url), 'utf8');
+    const blocks = [...text.matchAll(/^```spice[ \t]*\r?\n([\s\S]*?)^```[ \t]*$/gm)].map(match => match[1]);
+    const cases = ['观察 NPN 低侧开关', '求分压偏置 BJT', '比较带射极旁路电容', '观察射极跟随器'];
+    for (const marker of cases) {
+        const block = blocks.find(item => item.includes(marker));
+        const { layout, netlist } = parseCircuit(block);
+        assert.deepEqual(layout.components.map(component => component.name).sort(),
+            netlist.components.map(component => component.name).sort(), marker);
+        assert.equal(layout.components.find(component => component.name === 'Q1').kind, 'NPN');
+    }
+    const switchLayout = parseCircuit(blocks.find(item => item.includes('观察 NPN 低侧开关'))).layout;
+    assert.equal(switchLayout.components.find(component => component.name === 'V1').cx,
+        Math.min(...switchLayout.components.map(component => component.cx)));
+    const bypass = parseCircuit(blocks.find(item => item.includes('比较带射极旁路电容'))).layout;
+    const ce = bypass.components.find(component => component.name === 'CE');
+    const bypassQ = bypass.components.find(component => component.name === 'Q1');
+    const emitterX = bypassQ.cx + 17.33, emitterY = bypassQ.cy + 34.67;
+    assert.equal(ce.angle, 90);
+    assert.ok(bypass.wires.some(([x1, y1, x2, y2]) =>
+        x1 === emitterX && y1 === emitterY && x2 === ce.cx && y2 === emitterY));
+    assert.ok(bypass.wires.some(([x1, y1, x2, y2]) =>
+        x1 === ce.cx && y1 === emitterY && x2 === ce.cx && y2 === ce.cy - 26));
+    const follower = parseCircuit(blocks.find(item => item.includes('观察射极跟随器'))).layout;
+    const followerQ = follower.components.find(component => component.name === 'Q1');
+    assert.ok(follower.wires.some(([x1, y1, x2, y2]) =>
+        x1 === followerQ.cx + 17.33 && x2 === x1 && y1 < followerQ.cy && y2 === followerQ.cy - 34.67));
 });
 
 test('RLC 和专用布局保留原有标注与符号', () => {

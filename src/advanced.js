@@ -44,6 +44,7 @@ function createCanvas() {
             point.labelY = -4;
             point.labelAnchor = 'start';
         }
+        if (point.hidden) return point;
         components.push(point);
         if (kind === 'OPAMP') {
             touch(x - 58, y - 44); touch(x + 60, y + 44);
@@ -369,6 +370,196 @@ function visibleName(name) {
     return !!name && name !== 'GND' && !/^\/?Net-[-_(]/.test(name) && !/^\/?Net-_/.test(name) && !name.startsWith('_');
 }
 
+function layoutBjtSwitch(parsed, bottom, active, inputSource, topResistor, supplySource, supplyNode, inputNode, ctrlNode, topNode, bottomNode) {
+    const { components } = parsed;
+    const isBetween = (c, a, b) => (c.n1 === a && c.n2 === b) || (c.n1 === b && c.n2 === a);
+    const others = components.filter(c => c !== active);
+    const baseResistor = requireComponent(active.line, others.find(c => c.kind === 'R' && isBetween(c, inputNode, ctrlNode)), '基极串联电阻');
+    const emitterResistor = others.find(c => c.kind === 'R' && isBetween(c, bottomNode, bottom));
+    const used = new Set([active, inputSource, topResistor, supplySource, baseResistor, emitterResistor]);
+    const extra = components.find(c => !used.has(c));
+    if (extra) fail(extra.line, `三极管开关布局暂不支持额外支路 ${extra.name}`);
+
+    const canvas = createCanvas();
+    const groundY = 530, railY = 50, baseY = 300, collectorY = 225;
+    const inputX = 70, supplyX = 620, qx = 360, qy = baseY;
+    const q = canvas.add(active.name, active.kind, active.value, qx, qy, 0,
+        { labelX: 32, labelY: -2, labelAnchor: 'start' });
+    const qCtrl = canvas.pin(q, 'B'), qTop = canvas.pin(q, 'C'), qBottom = canvas.pin(q, 'E');
+    const input = canvas.add(inputSource.name, 'V', inputSource.value, inputX, (baseY + groundY) / 2, sourceAngle(inputSource, inputNode));
+    const inputTop = canvas.pin(input, inputSource.n1 === inputNode ? 1 : 2);
+    const inputBottom = canvas.pin(input, inputSource.n1 === inputNode ? 2 : 1);
+    canvas.segment(inputX, baseY, inputX, inputTop.y);
+    canvas.segment(inputX, inputBottom.y, inputX, groundY);
+    const basePoint = canvas.add(baseResistor.name, 'R', baseResistor.value, (inputX + qCtrl.x) / 2, baseY, 0);
+    canvas.segment(inputX, baseY, canvas.pin(basePoint, 1).x, baseY);
+    canvas.segment(canvas.pin(basePoint, 2).x, baseY, qCtrl.x, qCtrl.y);
+    const supply = canvas.add(supplySource.name, 'V', supplySource.value, supplyX, (railY + groundY) / 2, sourceAngle(supplySource, supplyNode));
+    const supplyTop = canvas.pin(supply, supplySource.n1 === supplyNode ? 1 : 2);
+    const supplyBottom = canvas.pin(supply, supplySource.n1 === supplyNode ? 2 : 1);
+    canvas.segment(supplyX, railY, supplyX, supplyTop.y);
+    canvas.segment(supplyX, supplyBottom.y, supplyX, groundY);
+    const loadPoint = canvas.add(topResistor.name, 'R', topResistor.value, qTop.x, (railY + collectorY) / 2, 90);
+    const load1 = canvas.pin(loadPoint, 1), load2 = canvas.pin(loadPoint, 2);
+    canvas.segment(supplyX, railY, qTop.x, railY);
+    canvas.segment(qTop.x, railY, load1.x, load1.y);
+    canvas.segment(load2.x, load2.y, qTop.x, qTop.y);
+    if (emitterResistor) {
+        const re = canvas.add(emitterResistor.name, 'R', emitterResistor.value, qBottom.x, (qBottom.y + groundY) / 2, 90);
+        canvas.segment(qBottom.x, qBottom.y, qBottom.x, canvas.pin(re, 1).y);
+        canvas.segment(qBottom.x, canvas.pin(re, 2).y, qBottom.x, groundY);
+    } else {
+        canvas.segment(qBottom.x, qBottom.y, qBottom.x, groundY);
+    }
+    canvas.segment(inputX, groundY, supplyX, groundY);
+    canvas.dot(qBottom.x, groundY);
+    const groundX = 300;
+    canvas.dot(groundX, groundY);
+    canvas.node(inputNode, inputX, baseY, { labelOffsetY: -12, dot: false });
+    if (visibleName(supplyNode)) canvas.node(supplyNode, supplyTop.x, railY, { labelOffsetY: -12, dot: false });
+    if (visibleName(topNode)) canvas.node(topNode, qTop.x, collectorY, { labelOffsetY: -10, dot: false });
+    if (visibleName(ctrlNode)) canvas.node(ctrlNode, qCtrl.x - 12, baseY, { labelOffsetY: -10, dot: false });
+    if (visibleName(bottomNode) && bottomNode !== bottom) canvas.node(bottomNode, qBottom.x, qBottom.y, { labelOffsetY: 22, dot: false });
+    const block = canvas.finish({
+        ground: { x: groundX, y: groundY }, top: { x: inputX, y: baseY }, bottomSpan: [inputX, supplyX]
+    });
+    block.hideTopLabel = true;
+    return block;
+}
+
+function layoutBjtBias(parsed, bottom, active, topResistor, supplySource, supplyNode, ctrlNode, topNode, bottomNode) {
+    const { components } = parsed;
+    const isBetween = (c, a, b) => (c.n1 === a && c.n2 === b) || (c.n1 === b && c.n2 === a);
+    const others = components.filter(c => c !== active);
+    const biasTop = others.find(c => c.kind === 'R' && c !== topResistor && isBetween(c, supplyNode, ctrlNode));
+    const biasBottom = others.find(c => c.kind === 'R' && isBetween(c, ctrlNode, bottom));
+    const emitterResistor = others.find(c => c.kind === 'R' && isBetween(c, bottomNode, bottom));
+    if (!biasTop || !biasBottom || !emitterResistor) {
+        fail(active.line, `${active.name} 的偏置电路需要上、下偏置电阻和发射极电阻`);
+    }
+    const used = new Set([active, topResistor, supplySource, biasTop, biasBottom, emitterResistor]);
+    const extra = components.find(c => !used.has(c));
+    if (extra) fail(extra.line, `三极管偏置布局暂不支持额外支路 ${extra.name}`);
+
+    const canvas = createCanvas();
+    const groundY = 530, railY = 50, baseY = 300, collectorY = 225;
+    const supplyX = 70, biasX = 270, qx = 400, qy = baseY;
+    const q = canvas.add(active.name, active.kind, active.value, qx, qy, 0,
+        { labelX: 32, labelY: -2, labelAnchor: 'start' });
+    const qCtrl = canvas.pin(q, 'B'), qTop = canvas.pin(q, 'C'), qBottom = canvas.pin(q, 'E');
+    const supply = canvas.add(supplySource.name, 'V', supplySource.value, supplyX, (railY + groundY) / 2, sourceAngle(supplySource, supplyNode));
+    const supplyTop = canvas.pin(supply, supplySource.n1 === supplyNode ? 1 : 2);
+    const supplyBottom = canvas.pin(supply, supplySource.n1 === supplyNode ? 2 : 1);
+    canvas.segment(supplyX, railY, supplyX, supplyTop.y);
+    canvas.segment(supplyX, supplyBottom.y, supplyX, groundY);
+    const topBias = canvas.add(biasTop.name, 'R', biasTop.value, biasX, (railY + baseY) / 2, 90);
+    const bottomBias = canvas.add(biasBottom.name, 'R', biasBottom.value, biasX, (baseY + groundY) / 2, 90);
+    canvas.segment(biasX, railY, biasX, canvas.pin(topBias, 1).y);
+    canvas.segment(biasX, canvas.pin(topBias, 2).y, biasX, baseY);
+    canvas.segment(biasX, baseY, biasX, canvas.pin(bottomBias, 1).y);
+    canvas.segment(biasX, canvas.pin(bottomBias, 2).y, biasX, groundY);
+    canvas.segment(biasX, baseY, qCtrl.x, qCtrl.y);
+    canvas.dot(biasX, railY); canvas.dot(biasX, baseY);
+    const collector = canvas.add(topResistor.name, 'R', topResistor.value, qTop.x, (railY + collectorY) / 2, 90);
+    canvas.segment(supplyX, railY, qTop.x, railY);
+    canvas.segment(qTop.x, railY, qTop.x, canvas.pin(collector, 1).y);
+    canvas.segment(qTop.x, canvas.pin(collector, 2).y, qTop.x, qTop.y);
+    const re = canvas.add(emitterResistor.name, 'R', emitterResistor.value, qBottom.x, (qBottom.y + groundY) / 2, 90);
+    canvas.segment(qBottom.x, qBottom.y, qBottom.x, canvas.pin(re, 1).y);
+    canvas.segment(qBottom.x, canvas.pin(re, 2).y, qBottom.x, groundY);
+    canvas.segment(supplyBottom.x, groundY, qBottom.x, groundY);
+    canvas.dot(biasX, groundY);
+    const groundX = 340;
+    canvas.dot(groundX, groundY);
+    if (visibleName(supplyNode)) canvas.node(supplyNode, supplyTop.x, railY, { labelOffsetY: -12, dot: false });
+    if (visibleName(ctrlNode)) canvas.node(ctrlNode, biasX, baseY, { labelOffsetY: -10, dot: false });
+    if (visibleName(topNode)) canvas.node(topNode, qTop.x, collectorY, { labelOffsetY: -10, dot: false });
+    if (visibleName(bottomNode)) canvas.node(bottomNode, qBottom.x, qBottom.y, { labelOffsetY: 22, dot: false });
+    const block = canvas.finish({
+        ground: { x: groundX, y: groundY }, top: { x: supplyX, y: railY }, bottomSpan: [supplyX, qBottom.x]
+    });
+    block.hideTopLabel = true;
+    return block;
+}
+
+function layoutBjtFollower(parsed, bottom, active, supplySource, inputSource, inputNode, ctrlNode, topNode, bottomNode) {
+    const { components } = parsed;
+    const isBetween = (c, a, b) => (c.n1 === a && c.n2 === b) || (c.n1 === b && c.n2 === a);
+    const others = components.filter(c => c !== active);
+    const couplingInput = others.find(c => c.kind === 'C' && (c.n1 === ctrlNode || c.n2 === ctrlNode) && !(c.n1 === topNode || c.n2 === topNode));
+    const outputCap = others.find(c => c.kind === 'C' && (c.n1 === bottomNode || c.n2 === bottomNode));
+    if (!couplingInput || !outputCap) {
+        fail(active.line, `${active.name} 的射极跟随器需要输入和输出耦合电容`);
+    }
+    const outputNode = outputCap.n1 === bottomNode ? outputCap.n2 : outputCap.n1;
+    const biasTop = others.find(c => c.kind === 'R' && isBetween(c, topNode, ctrlNode));
+    const biasBottom = others.find(c => c.kind === 'R' && isBetween(c, ctrlNode, bottom));
+    const emitterResistor = others.find(c => c.kind === 'R' && isBetween(c, bottomNode, bottom));
+    const load = others.find(c => c.kind === 'R' && isBetween(c, outputNode, bottom));
+    if (!biasTop || !biasBottom || !emitterResistor || !load) {
+        fail(active.line, `${active.name} 的射极跟随器需要完整偏置、发射极电阻和负载支路`);
+    }
+    const used = new Set([active, supplySource, inputSource, couplingInput, outputCap, biasTop, biasBottom, emitterResistor, load]);
+    const extra = components.find(c => !used.has(c));
+    if (extra) fail(extra.line, `射极跟随器布局暂不支持额外支路 ${extra.name}`);
+
+    const canvas = createCanvas();
+    const groundY = 530, railY = 50, baseY = 300;
+    const supplyX = 70, inputX = 185, biasX = 330, qx = 440, qy = baseY, outX = 630;
+    const q = canvas.add(active.name, active.kind, active.value, qx, qy, 0,
+        { labelX: 32, labelY: -2, labelAnchor: 'start' });
+    const qCtrl = canvas.pin(q, 'B'), qTop = canvas.pin(q, 'C'), qBottom = canvas.pin(q, 'E');
+    const supply = canvas.add(supplySource.name, 'V', supplySource.value, supplyX, (railY + groundY) / 2, sourceAngle(supplySource, topNode));
+    const supplyTop = canvas.pin(supply, supplySource.n1 === topNode ? 1 : 2);
+    const supplyBottom = canvas.pin(supply, supplySource.n1 === topNode ? 2 : 1);
+    canvas.segment(supplyX, railY, supplyX, supplyTop.y);
+    canvas.segment(supplyX, supplyBottom.y, supplyX, groundY);
+    const input = canvas.add(inputSource.name, 'V', inputSource.value, inputX, (baseY + groundY) / 2, sourceAngle(inputSource, inputNode));
+    const inputTop = canvas.pin(input, inputSource.n1 === inputNode ? 1 : 2);
+    const inputBottom = canvas.pin(input, inputSource.n1 === inputNode ? 2 : 1);
+    canvas.segment(inputX, baseY, inputX, inputTop.y);
+    canvas.segment(inputX, inputBottom.y, inputX, groundY);
+    canvas.dot(inputX, baseY);
+    const topBias = canvas.add(biasTop.name, 'R', biasTop.value, biasX, (railY + baseY) / 2, 90);
+    const bottomBias = canvas.add(biasBottom.name, 'R', biasBottom.value, biasX, (baseY + groundY) / 2, 90);
+    canvas.segment(biasX, railY, biasX, canvas.pin(topBias, 1).y);
+    canvas.segment(biasX, canvas.pin(topBias, 2).y, biasX, baseY);
+    canvas.segment(biasX, baseY, biasX, canvas.pin(bottomBias, 1).y);
+    canvas.segment(biasX, canvas.pin(bottomBias, 2).y, biasX, groundY);
+    canvas.dot(biasX, railY); canvas.dot(biasX, baseY);
+    const cin = canvas.add(couplingInput.name, couplingInput.kind, couplingInput.value, (inputX + biasX) / 2, baseY, 0);
+    canvas.segment(inputX, baseY, canvas.pin(cin, 1).x, baseY);
+    canvas.segment(canvas.pin(cin, 2).x, baseY, qCtrl.x, qCtrl.y);
+    // 集电极直接接电源。
+    canvas.segment(supplyX, railY, qTop.x, railY);
+    canvas.segment(qTop.x, railY, qTop.x, qTop.y);
+    // 发射极输出：RE 与输出耦合支路都从发射极节点引出。
+    const re = canvas.add(emitterResistor.name, 'R', emitterResistor.value, qBottom.x, (qBottom.y + groundY) / 2, 90);
+    canvas.segment(qBottom.x, qBottom.y, qBottom.x, canvas.pin(re, 1).y);
+    canvas.segment(qBottom.x, canvas.pin(re, 2).y, qBottom.x, groundY);
+    const emitterY = qBottom.y;
+    const cout = canvas.add(outputCap.name, outputCap.kind, outputCap.value, (qBottom.x + outX) / 2, emitterY, 0);
+    canvas.segment(qBottom.x, emitterY, canvas.pin(cout, 1).x, emitterY);
+    canvas.segment(canvas.pin(cout, 2).x, emitterY, outX, emitterY);
+    canvas.dot(qBottom.x, emitterY);
+    const outputLoad = canvas.add(load.name, 'R', load.value, outX, (emitterY + groundY) / 2, 90);
+    canvas.segment(outX, emitterY, outX, canvas.pin(outputLoad, 1).y);
+    canvas.segment(outX, canvas.pin(outputLoad, 2).y, outX, groundY);
+    canvas.dot(outX, emitterY);
+    canvas.segment(supplyX, groundY, outX, groundY);
+    for (const x of [inputX, biasX, qBottom.x]) if (x > supplyX && x < outX) canvas.dot(x, groundY);
+    const groundX = 365;
+    canvas.dot(groundX, groundY);
+    if (visibleName(topNode)) canvas.node(topNode, supplyTop.x, railY, { labelOffsetY: -12, dot: false });
+    if (visibleName(inputNode)) canvas.node(inputNode, inputX, baseY, { labelOffsetY: -12, dot: false });
+    canvas.node(outputNode, outX, emitterY);
+    const block = canvas.finish({
+        ground: { x: groundX, y: groundY }, top: { x: inputX, y: baseY }, bottomSpan: [supplyX, outX]
+    });
+    block.hideTopLabel = true;
+    return block;
+}
+
 function layoutTransistor(parsed, bottom) {
     const { components } = parsed;
     const active = requireComponent(components[0].line, components.find(c => transistorKinds.has(c.kind)), '三极管或 MOS 器件');
@@ -376,24 +567,42 @@ function layoutTransistor(parsed, bottom) {
     const ctrlNode = active.nodes[1], topNode = active.nodes[0], bottomNode = active.nodes[2];
     const others = components.filter(c => c !== active);
     const isBetween = (c, a, b) => (c.n1 === a && c.n2 === b) || (c.n1 === b && c.n2 === a);
-    const topResistor = requireComponent(active.line, others.find(c => c.kind === 'R' && (c.n1 === topNode || c.n2 === topNode)), '集电极或漏极负载电阻');
-    const supplyNode = topResistor.n1 === topNode ? topResistor.n2 : topResistor.n1;
     const sources = others.filter(c => c.kind === 'V');
     const hasNode = (c, node) => c.n1 === node || c.n2 === node;
+    const collectorResistor = others.find(c => c.kind === 'R' && hasNode(c, topNode) && !isBetween(c, topNode, ctrlNode));
+    if (isBJT && !collectorResistor) {
+        const supplySource = sources.find(c => isBetween(c, topNode, bottom));
+        if (supplySource) {
+            const inputSource = sources.find(c => c !== supplySource && hasNode(c, bottom));
+            const inputNode = inputSource ? (inputSource.n1 === bottom ? inputSource.n2 : inputSource.n1) : null;
+            if (inputSource) return layoutBjtFollower(parsed, bottom, active, supplySource, inputSource, inputNode, ctrlNode, topNode, bottomNode);
+        }
+    }
+    const topResistor = requireComponent(active.line, collectorResistor, '集电极或漏极负载电阻');
+    const supplyNode = topResistor.n1 === topNode ? topResistor.n2 : topResistor.n1;
     const supplySource = requireComponent(active.line, sources.find(c => hasNode(c, supplyNode) && hasNode(c, bottom)), '主电源');
-    const inputSource = requireComponent(active.line, sources.find(c => c !== supplySource && hasNode(c, bottom)), '输入信号源');
-    const inputNode = inputSource.n1 === bottom ? inputSource.n2 : inputSource.n1;
-    const couplingInput = requireComponent(active.line, others.find(c => c.kind === 'C' && hasNode(c, ctrlNode) && !hasNode(c, topNode)), '输入耦合电容');
+    const inputSource = sources.find(c => c !== supplySource && hasNode(c, bottom));
+    const inputNode = inputSource ? (inputSource.n1 === bottom ? inputSource.n2 : inputSource.n1) : null;
+    const couplingInput = others.find(c => c.kind === 'C' && hasNode(c, ctrlNode) && !hasNode(c, topNode));
+    const outputCap = others.find(c => c.kind === 'C' && hasNode(c, topNode));
+    if (isBJT && !couplingInput && !outputCap) {
+        if (inputSource) return layoutBjtSwitch(parsed, bottom, active, inputSource, topResistor, supplySource, supplyNode, inputNode, ctrlNode, topNode, bottomNode);
+        return layoutBjtBias(parsed, bottom, active, topResistor, supplySource, supplyNode, ctrlNode, topNode, bottomNode);
+    }
+    requireComponent(active.line, inputSource, '输入信号源');
+    requireComponent(active.line, couplingInput, '输入耦合电容');
     const inputCapNode = couplingInput.n1 === ctrlNode ? couplingInput.n2 : couplingInput.n1;
     const biasTop = others.find(c => c !== topResistor && isBetween(c, supplyNode, ctrlNode));
     const biasBottom = others.find(c => c.kind === 'R' && isBetween(c, ctrlNode, bottom) && c !== topResistor);
     const emitterResistor = others.find(c => c.kind === 'R' && isBetween(c, bottomNode, bottom));
-    const outputCap = others.find(c => c.kind === 'C' && hasNode(c, topNode));
     const outputNode = outputCap ? (outputCap.n1 === topNode ? outputCap.n2 : outputCap.n1) : null;
     const load = outputNode && others.find(c => c.kind === 'R' && isBetween(c, outputNode, bottom));
     if (!biasTop || !biasBottom || !emitterResistor || !outputCap || !load) {
         fail(active.line, `${active.name} 所在放大电路的自动布局需要完整的偏置、输入/输出耦合与负载支路`);
     }
+    const bypassCap = isBJT ? others.find(c => c.kind === 'C' && isBetween(c, bottomNode, bottom)) : undefined;
+    const extra = others.find(c => ![topResistor, supplySource, inputSource, couplingInput, biasTop, biasBottom, emitterResistor, outputCap, load, bypassCap].includes(c));
+    if (extra) fail(extra.line, `晶体管放大电路布局暂不支持额外支路 ${extra.name}`);
     const canvas = createCanvas();
     const groundY = 530;
     const railY = 50;
@@ -455,12 +664,20 @@ function layoutTransistor(parsed, bottom) {
     const re1 = canvas.pin(re, '1'), re2 = canvas.pin(re, '2');
     canvas.path([[qBottom.x, qBottom.y], [qBottom.x, re1.y]]);
     canvas.path([[re2.x, re2.y], [re2.x, groundY]]);
+    if (bypassCap) {
+        const ceX = qBottom.x + 118;
+        const ce = canvas.add(bypassCap.name, bypassCap.kind, bypassCap.value, ceX, (qBottom.y + groundY) / 2, 90);
+        canvas.segment(qBottom.x, qBottom.y, ceX, qBottom.y);
+        canvas.dot(qBottom.x, qBottom.y);
+        canvas.segment(ceX, qBottom.y, ceX, canvas.pin(ce, '1').y);
+        canvas.segment(ceX, canvas.pin(ce, '2').y, ceX, groundY);
+    }
 
     // 输出耦合与负载。
-    const cout = canvas.add(outputCap.name, outputCap.kind, outputCap.value, (qTop.x + 630) / 2, collectorY, 0);
+    const outX = bypassCap ? 700 : 630;
+    const cout = canvas.add(outputCap.name, outputCap.kind, outputCap.value, (qTop.x + outX) / 2, collectorY, 0);
     const cout1 = canvas.pin(cout, '1'), cout2 = canvas.pin(cout, '2');
     canvas.segment(qTop.x, collectorY, cout1.x, cout1.y);
-    const outX = 630;
     canvas.segment(cout2.x, cout2.y, outX, collectorY);
     const rout = canvas.add(load.name, load.kind, load.value, outX, (collectorY + groundY) / 2, 90);
     const rout1 = canvas.pin(rout, '1'), rout2 = canvas.pin(rout, '2');
@@ -471,7 +688,7 @@ function layoutTransistor(parsed, bottom) {
 
     // 地母线。
     canvas.segment(supplyBottom.x, groundY, outX, groundY);
-    for (const x of [inputBottom.x, biasX, re2.x, outX]) {
+    for (const x of [inputBottom.x, biasX, re2.x, bypassCap ? qBottom.x + 118 : re2.x]) {
         if (x > supplyBottom.x && x < outX) canvas.dot(x, groundY);
     }
     const groundX = 365;

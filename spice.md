@@ -2,11 +2,8 @@
 在具体节点，联合KCL列方程，最后获得节点电压
 
 ```spice 
+* 计算节点电压 V1, 以及支路电流 i1 和 i2。
 
-* Calculate the node voltage V1
-* and branch currents i1 and i2.
-
-* Circuit netlist
 I1  0   v1  DC 6
 R1  v1  0   2
 R2  v1  0   4
@@ -25,10 +22,8 @@ R2  v1  0   4
 ```
 
 ```spice
-* Calculate the node voltages V1 and V2,
-* and branch currents i1, i2 and i3.
+* 计算节点电压 V1 和 V2， 以及支路电流 i1、i2 和 i3。
 
-* Circuit netlist
 I1  0   v1  DC 5
 R1  v1  0   2
 R2  v1  v2  4
@@ -52,10 +47,8 @@ I2  0   v2  DC 2
 
 
 ```spice 
-* Calculate the node voltages V1 and V2
-* using the supernode method.
+* 计算节点电压 V1 和 V2, 使用超节点法。
 
-* Circuit netlist
 I1  0   v1  DC 4
 R1  v1  0   2
 V1  v1  v2  DC 5
@@ -74,10 +67,8 @@ R2  v2  0   3
 ```
 
 ```spice
-* Calculate the node voltages V1 and V2,
-* and the controlling current ix.
+* 计算节点电压 V1 和 V2， 以及控制电流 ix。
 
-* Circuit netlist
 I1  0   v1  DC 20
 R1  v1  0   1
 R2  v1  nx  0.5
@@ -104,10 +95,8 @@ I2  v2  0   DC 7
 网孔电流法以 KVL 为基础
 
 ```spice
-* Calculate the mesh currents i1 and i2,
-* and the current through the shared resistor R2.
+* 计算网孔电流 i1 和 i2， 以及公共电阻 R2 上的电流。
 
-* Circuit netlist
 V1  n1  0   DC 12
 R1  n1  n2  2
 R2  n2  0   6
@@ -135,9 +124,8 @@ V2  n3  0   DC 6
 
 
 ```spice
-* Calculate the mesh currents i1, i2 and i3.
+* 计算网孔电流 i1、i2 和 i3。
 
-* Circuit netlist
 V1  n1  0   DC 30
 R1  n1  n2  5
 R2  n2  0   4
@@ -149,17 +137,17 @@ V2  n4  0   DC 15
 .control
     op
 
-    * Mesh currents
+    * 网孔电流
     let i1 = -i(v1)
     let i2 = @r5[i]
     let i3 = @r4[i]
 
     print i1 i2 i3
 
-    * Shared branch currents
+    * 公共支路电流
     print @r1[i] @r2[i] @r3[i]
 
-    * KVL verification
+    * 验证 KVL
     let kvl1 = 9*i1 - 4*i2 - 5*i3 - 30
     let kvl2 = -4*i1 + 7*i2 - i3 + 15
     let kvl3 = -5*i1 - i2 + 9*i3
@@ -173,10 +161,8 @@ V2  n4  0   DC 15
 
 
 ```spice
-* Calculate the mesh currents i1 and i2,
-* and the voltage across the current source.
+* 计算网孔电流 i1 和 i2， 以及电流源两端的电压。
 
-* Circuit netlist
 I1  0   n1  DC 3
 R1  n1  n2  2
 R2  n2  0   6
@@ -200,20 +186,91 @@ V1  n3  0   DC 8
 ```
 
 
+# 交流稳态与频率响应
+
+## 无源 RC 低通与高通
+
+两条支路使用相同的 `1 kΩ` 和 `1 µF`。输出取电容两端时是低通，取电阻两端时是高通。两者的截止频率均为 `fc = 1/(2πRC) ≈ 159.15 Hz`；在该频率处，增益均为约 `−3.01 dB`，相位分别为 `−45°` 和 `+45°`。
+
+```spice
+* 对比同一组 R、C 构成的低通和高通
+
+V1   in      0       DC 0 AC 1
+R1   in      out_lp  1k
+C1   out_lp  0       1u
+C2   in      out_hp  1u
+R2   out_hp  0       1k
+
+.control
+    ac dec 200 1 100k
+
+    let lp_db = db(v(out_lp))
+    let hp_db = db(v(out_hp))
+    let lp_phase = cph(v(out_lp)) * 180 / pi
+    let hp_phase = cph(v(out_hp)) * 180 / pi
+
+    plot lp_db hp_db
+    plot lp_phase hp_phase
+
+    meas ac fc_lp WHEN lp_db=-3.0103 FALL=1
+    meas ac fc_hp WHEN hp_db=-3.0103 RISE=1
+.endc
+
+.end
+```
+
+## 串联 RLC 谐振
+
+沿用暂态章节的 `L = 10 mH`、`C = 1 µF`，取 `R = 20 Ω`。把输出取在电阻两端，因为 `VR = IR`，输出幅值的峰值就对应串联电流的峰值。
+
+- 谐振频率 `f0 = 1/(2π√(LC)) ≈ 1.592 kHz`。此时电流与输入电压同相。
+- 两个半功率频率约为 `1.440 kHz` 和 `1.759 kHz`，带宽 `Δf = R/(2πL) ≈ 318.3 Hz`，品质因数 `Q = f0/Δf ≈ 5`。
+- 把 `R1` 改为 `40 Ω` 再扫频：谐振频率基本不变，带宽约翻倍，峰值电流约减半。
+
+```spice
+* 观察串联谐振并测量半功率带宽
+
+V1   in   0     DC 0 AC 1
+L1   in   n1    10m
+C1   n1   out   1u
+R1   out  0     20
+
+.control
+    ac dec 200 100 100k
+
+    let gain_db = db(v(out))
+    let phase_deg = cph(v(out)) * 180 / pi
+    let current_mag = mag(i(v1))
+
+    plot gain_db
+    plot phase_deg
+    plot current_mag
+
+    meas ac f0 WHEN phase_deg=0 CROSS=1
+    meas ac f_lo WHEN gain_db=-3.0103 RISE=1
+    meas ac f_hi WHEN gain_db=-3.0103 FALL=1
+    let bandwidth = f_hi - f_lo
+    let quality_factor = f0 / bandwidth
+    print bandwidth quality_factor
+.endc
+
+.end
+```
+
 # 运放
 
 ## 反向放大
 ```spice
 
-* Design an inverting amplifier with a voltage gain of -10.
-* Input: 100 mV amplitude, 1 kHz sine wave.
+* 设计电压增益为 -10 的反相放大器。
+* 输入：幅值 100 mV、频率 1 kHz 的正弦波。
 
-* Ideal operational amplifier model
+* 理想运算放大器模型
 .subckt OPAMP vp vn out
     E1  out  0  vp  vn  1e6
 .ends OPAMP
 
-* Circuit netlist
+* 电路网表
 V1  in   0    DC 0 SIN(0 100m 1k) AC 1
 R1  in   vn   1k
 R2  vn   out  10k
@@ -233,8 +290,8 @@ X1  0    vn   out OPAMP
 ## 同向放大器
 ```spice 
 
-* Design a non-inverting amplifier with a voltage gain of 10.
-* Input: 100 mV amplitude, 1 kHz sine wave.
+* 设计电压增益为 10 的同相放大器。
+* 输入：幅值 100 mV、频率 1 kHz 的正弦波。
 
 .subckt OPAMP vp vn out
     E1  out  0  vp  vn  1e6
@@ -259,9 +316,9 @@ X1  in   vn   out OPAMP
 
 ## 电压跟随器
 ```spice 
-* Verify the buffering characteristics of a voltage follower.
-* Source resistance: 10 kOhm.
-* Load resistance: 100 Ohm.
+* 验证电压跟随器的缓冲特性。
+* 信号源内阻：10 kΩ。
+* 负载电阻：100 Ω。
 
 .subckt OPAMP vp vn out
     E1  out  0  vp  vn  1e6
@@ -272,7 +329,7 @@ R1  src  in   10k
 X1  in   out  out OPAMP
 R2  out  0    100
 
-* Reference circuit without voltage follower
+* 不带电压跟随器的对照电路
 R3  src  ref  10k
 R4  ref  0    100
 
@@ -287,9 +344,9 @@ R4  ref  0    100
 
 ## 反相加法器
 ```spice 
-* Calculate the output voltage of a three-input
-* inverting summing amplifier.
-* Input voltages: 1 V, 2 V and 3 V.
+* 计算三输入反相求和放大器
+* 的输出电压。
+* 输入电压：1 V、2 V 和 3 V。
 
 .subckt OPAMP vp vn out
     E1  out  0  vp  vn  1e6
@@ -319,8 +376,8 @@ X1  0    vn   out OPAMP
 
 ## 差分放大器
 ```spice 
-* Design a difference amplifier with a differential gain of 10.
-* Input voltages: V1 = 1.2 V, V2 = 1.5 V.
+* 设计差模增益为 10 的差分放大器。
+* 输入电压：V1 = 1.2 V，V2 = 1.5 V。
 
 .subckt OPAMP vp vn out
     E1  out  0  vp  vn  1e6
@@ -351,9 +408,9 @@ X1  vp   vn   out OPAMP
 
 ## 积分器
 ```spice 
-* Convert a square wave into a triangular waveform.
-* Input: 1 kHz square wave.
-* Integration time constant: 1 ms.
+* 将方波转换为三角波。
+* 输入：1 kHz 方波。
+* 积分时间常数：1 ms。
 
 .subckt OPAMP vp vn out
     E1  out  0  vp  vn  1e6
@@ -377,8 +434,8 @@ X1  0    vn   out OPAMP
 
 ## 微分器
 ```spice 
-* Observe the differentiation of a sinusoidal signal.
-* Input: 1 V amplitude, 1 kHz sine wave.
+* 观察正弦信号的微分。
+* 输入：幅值 1 V、频率 1 kHz 的正弦波。
 
 .subckt OPAMP vp vn out
     E1  out  0  vp  vn  1e6
@@ -400,9 +457,9 @@ X1  0    vn   out OPAMP
 
 ## 一阶有源低通滤波器
 ```spice 
-* Design an active low-pass filter.
-* Passband gain: -10.
-* Cutoff frequency: 1.5915 kHz.
+* 设计有源低通滤波器。
+* 通带增益：-10。
+* 截止频率：1.5915 kHz。
 
 .subckt OPAMP vp vn out
     E1  out  0  vp  vn  1e6
@@ -428,9 +485,9 @@ X1  0    vn   out OPAMP
 
 ## 一阶有源高通滤波器
 ```spice 
-* Design an active high-pass filter.
-* Passband gain: -10.
-* Cutoff frequency: 1.5915 kHz.
+* 设计有源高通滤波器。
+* 通带增益：-10。
+* 截止频率：1.5915 kHz。
 
 .subckt OPAMP vp vn out
     E1  out  0  vp  vn  1e6
@@ -455,10 +512,10 @@ X1  0    vn   out OPAMP
 
 ## 有源带通滤波器
 ```spice
-* Design an active band-pass filter.
-* Lower pole frequency: 159.15 Hz.
-* Upper pole frequency: 15.915 kHz.
-* Nominal midband gain: -10.
+* 设计有源带通滤波器。
+* 下限极点频率：159.15 Hz。
+* 上限极点频率：15.915 kHz。
+* 标称中频增益：-10。
 
 .subckt OPAMP vp vn out
     E1  out  0  vp  vn  1e6
@@ -486,9 +543,9 @@ X1  0    vn   out OPAMP
 
 ## RC 电路充电
 ```spice
-* Observe the charging process of a capacitor.
-* Supply voltage: 5 V.
-* Time constant: 1 ms.
+* 观察电容的充电过程。
+* 电源电压：5 V。
+* 时间常数：1 ms。
 
 V1  in   0    PULSE(0 5 0 1n 1n 20m 40m)
 R1  in   out  1k
@@ -510,9 +567,9 @@ C1  out  0    1u
 ## RC 电路放电
 
 ```spice
-* Observe the discharging process of a capacitor.
-* Initial capacitor voltage: 5 V.
-* Time constant: 1 ms.
+* 观察电容的放电过程。
+* 电容初始电压：5 V。
+* 时间常数：1 ms。
 
 C1  out  0  1u IC=5
 R1  out  0  1k
@@ -532,10 +589,10 @@ R1  out  0  1k
 
 ## RC 周期性充放电
 ```spice
-* Observe the response of an RC circuit to a square wave.
-* Input voltage: 0 to 5 V.
-* Input frequency: 1 kHz.
-* Duty cycle: approximately 50 percent.
+* 观察 RC 电路对输入的响应。
+* 输入电压：0~5 V。
+* 输入频率：1 kHz。
+* 占空比：约 50%。
 
 V1  in   0    PULSE(0 5 0 1n 1n 500u 1m)
 R1  in   out  1k
@@ -552,9 +609,9 @@ C1  out  0    100n
 
 ## RL 电路阶跃响应
 ```spice
-* Observe the transient response of a series RL circuit.
-* Supply voltage: 5 V.
-* Time constant: 1 ms.
+* 观察串联 RL 电路的阶跃响应。
+* 电源电压：5 V。
+* 时间常数：1 ms。
 
 V1  in  0   PULSE(0 5 0 1n 1n 20m 40m)
 R1  in  n1  10
@@ -575,23 +632,23 @@ L1  n1  0   10m
 
 ## RLC 二阶电路阶跃响应
 ```spice
-* Compare underdamped, critically damped and overdamped
-* responses of a series RLC circuit.
-* L = 10 mH, C = 1 uF.
+* 比较串联 RLC 电路在欠阻尼、临界阻尼
+* 和过阻尼下的响应。
+* L = 10 mH，C = 1 µF。
 
 V1  in  0     PULSE(0 5 0 1n 1n 20m 40m)
 
-* Underdamped
+* 欠阻尼
 R1  in  n1    20
 L1  n1  out1  10m
 C1  out1 0    1u
 
-* Critically damped
+* 临界阻尼
 R2  in  n2    200
 L2  n2  out2  10m
 C2  out2 0    1u
 
-* Overdamped
+* 过阻尼
 R3  in  n3    400
 L3  n3  out3  10m
 C3  out3 0    1u
@@ -612,9 +669,9 @@ C3  out3 0    1u
 
 ## 带开关的 RC 充放电电路
 ```spice
-* Close the switch at 1 ms.
-* Open the switch at approximately 6 ms.
-* Observe capacitor charging and discharging.
+* 在 1 ms 时闭合开关。
+* 在约 6 ms 时断开开关。
+* 观察电容的充电和放电。
 
 V1  src   0    DC 5
 S1  src   n1   ctrl 0 SW1
@@ -638,19 +695,19 @@ V2  ctrl  0    PULSE(0 1 1m 1n 1n 5m 20m)
 
 ## 二极管整流与电容滤波
 ```spice
-* Observe the transient response of a half-wave rectifier.
-* Input: 10 V peak, 50 Hz AC.
-* Compare filtered and unfiltered output voltages.
+* 观察半波整流器的瞬态响应。
+* 输入：峰值 10 V、50 Hz 交流电。
+* 对比滤波和未滤波的输出电压。
 
 V1  in    0     SIN(0 10 50)
 R1  in    n1    10
 
-* Rectifier with capacitor filter
+* 带电容滤波的整流电路
 D1  n1    out1  DIODE
 C1  out1  0     100u
 R2  out1  0     1k
 
-* Rectifier without capacitor filter
+* 不带电容滤波的整流电路
 D2  in    out2  DIODE
 R3  out2  0     1k
 
@@ -669,13 +726,48 @@ R3  out2  0     1k
 .end
 ```
 
+## 全波桥式整流与电容滤波
+
+沿用半波整流的 `10 V` 峰值、`50 Hz` 输入及 `100 µF`、`1 kΩ` 滤波负载。桥式整流在两个半周都给电容充电，充电峰之间约隔 `10 ms`，而半波整流约隔 `20 ms`。按本页网表，桥式与半波的输出纹波峰峰值分别约为 `0.67 V` 和 `1.38 V`。桥式每次导通经过两只二极管，输出峰值会扣掉两只二极管的正向压降。
+
+```spice
+* 观察桥式整流的两个半周及稳态输出纹波
+
+V1   acp  acn  DC 0 SIN(0 10 50)
+Rref acn  0    100Meg
+
+D1   acp  out  DIODE
+D2   acn  out  DIODE
+D3   0    acp  DIODE
+D4   0    acn  DIODE
+
+C1   out  0    100u
+R1   out  0    1k
+
+.model DIODE D(IS=2.5n N=1.75 RS=0.1)
+
+.control
+    tran 10u 200m
+
+    plot v(acp,acn) v(out)
+
+    meas tran vmax MAX v(out) FROM=100m TO=200m
+    meas tran vmin MIN v(out) FROM=100m TO=200m
+    meas tran ripple PP v(out) FROM=100m TO=200m
+.endc
+
+.end
+```
+
+`Rref` 为浮置交流源提供对地参考，其阻值远大于负载，对整流结果的影响可忽略。
+
 ## 运算放大器的阶跃响应 
 
 ```spice
-* Observe the step response of a non-inverting amplifier.
-* Closed-loop gain: 10.
-* Open-loop gain: 100000.
-* Gain bandwidth product: 10 MHz.
+* 观察同相放大器的阶跃响应。
+* 闭环增益：10。
+* 开环增益：100000。
+* 增益带宽积：10 MHz。
 
 .subckt OPAMP vp vn out params: AOL=100k GBW=10Meg
     E1  n1   0    vp vn {AOL}
@@ -696,6 +788,142 @@ X1  in   vn   out OPAMP
 
     meas tran trise TRIG v(out) VAL=0.1 RISE=1
     + TARG v(out) VAL=0.9 RISE=1
+.endc
+
+.end
+```
+
+
+# 三极管（BJT）
+
+## NPN 低侧开关
+
+基极通过 `10 kΩ` 电阻接收 `0~5 V` 脉冲，集电极经 `1 kΩ` 电阻接到 `5 V` 电源。输入为高时，`Q1` 导通并进入饱和，`c` 近似接地；输入为低时，`Q1` 截止，`c` 回到电源电压。本网表测得导通时 `v(c) ≈ 0.07 V`、电源电流约 `4.93 mA`，截止时 `v(c) = 5 V`。
+
+```spice
+* 观察 NPN 低侧开关对负载的通断控制。
+* 电源电压：5 V。
+* 输入：0~5 V、250 Hz 方波。
+
+VCC vcc 0 DC 5
+V1  in  0 PULSE(0 5 0 1u 1u 2m 4m)
+
+RB  in  b 10k
+RL  vcc c 1k
+Q1  c   b 0 QN
+
+.model QN NPN(IS=1e-14 BF=100 VAF=100)
+
+.control
+    tran 10u 8m
+
+    plot v(in) v(c) v(b)
+
+    meas tran vc_on  FIND v(c) AT=1m
+    meas tran vc_off FIND v(c) AT=3m
+    meas tran ic_on  FIND i(vcc) AT=1m
+.endc
+
+.end
+```
+
+## 分压偏置与射极电阻
+
+分压电阻设定基极电压，发射极电阻通过直流负反馈稳定工作点，使集电极电流对 `β` 的变化不敏感。用 `.op` 直接检查 `Vb`、`Ve`、`Vc` 和两支路电流；将模型中的 `BF=100` 改为 `BF=200` 再比较。本网表测得 `Vb ≈ 2.00 V`、`Ve ≈ 1.34 V`、`Vc ≈ 7.62 V`，`IC ≈ 1.33 mA`。
+
+```spice
+* 求分压偏置 BJT 的直流工作点。
+* 电源电压：12 V。
+
+VCC vcc 0 DC 12
+R1  vcc b 47k
+R2  b   0 10k
+RC  vcc c 3.3k
+RE  e   0 1k
+Q1  c   b e QN
+
+.model QN NPN(IS=1e-14 BF=100 VAF=100)
+
+.control
+    op
+
+    print v(b) v(e) v(c)
+    print @rc[i] @re[i] @r1[i] @r2[i]
+.endc
+
+.end
+```
+
+## 共射放大器与射极旁路电容
+
+输入和输出都通过耦合电容接入，`RE` 稳定直流工作点，`CE` 在交流中旁路 `RE` 以提高交流增益。保持其他参数不变，把 `CE` 从网表中删除后再扫频：本网表有 `CE` 时 1 kHz 增益约 `41.8 dB`，删除后约 `7.6 dB`。
+
+```spice
+* 比较带射极旁路电容的共射放大器的交流响应。
+* 电源电压：12 V。
+* 输入：幅值 10 mV、频率 1 kHz 的正弦波。
+
+VCC vcc 0 DC 12
+V1  in  0 DC 0 AC 1 SIN(0 10m 1k)
+
+CIN in  b 10u
+R1  vcc b 47k
+R2  b   0 10k
+RC  vcc c 3.3k
+RE  e   0 1k
+CE  e   0 100u
+Q1  c   b e QN
+
+COUT c out 10u
+RL   out 0 10k
+
+.model QN NPN(IS=1e-14 BF=100 VAF=100)
+
+.control
+    ac dec 100 10 1Meg
+
+    let gain_db = db(v(out) / v(in))
+    plot gain_db
+
+    meas ac gain_1k  FIND gain_db AT=1k
+    meas ac gain_10k FIND gain_db AT=10k
+.endc
+
+.end
+```
+
+## 射极跟随器
+
+集电极直接接电源，输出从发射极经耦合电容取出。发射极电压跟随基极电压，电压增益接近 `1`，输出与输入同相；输入阻抗较高，可作为缓冲级。本网表在 1 kHz 处增益约 `−0.18 dB`（约 `0.98` 倍），输出相位接近 `0°`。
+
+```spice
+* 观察射极跟随器的电压跟随与缓冲作用。
+* 电源电压：12 V。
+* 输入：幅值 100 mV、频率 1 kHz 的正弦波。
+
+VCC vcc 0 DC 12
+V1  in  0 DC 0 AC 1 SIN(0 100m 1k)
+
+CIN in  b 10u
+R1  vcc b 47k
+R2  b   0 10k
+Q1  vcc b e QN
+RE  e   0 1k
+COUT e  out 10u
+RL  out 0 10k
+
+.model QN NPN(IS=1e-14 BF=100 VAF=100)
+
+.control
+    ac dec 100 10 1Meg
+
+    let gain_db = db(v(out) / v(in))
+    let gain_linear = mag(v(out) / v(in))
+    plot gain_db
+    plot gain_linear
+
+    meas ac gain_1k FIND gain_db AT=1k
+    meas ac out_phase FIND vp(out) AT=1k
 .endc
 
 .end

@@ -5861,6 +5861,7 @@ function createCanvas() {
       point.labelY = -4;
       point.labelAnchor = "start";
     }
+    if (point.hidden) return point;
     components.push(point);
     if (kind === "OPAMP") {
       touch(x - 58, y - 44);
@@ -6167,6 +6168,217 @@ function layoutBridge(parsed, bottom) {
 function visibleName(name) {
   return !!name && name !== "GND" && !/^\/?Net-[-_(]/.test(name) && !/^\/?Net-_/.test(name) && !name.startsWith("_");
 }
+function layoutBjtSwitch(parsed, bottom, active, inputSource, topResistor, supplySource, supplyNode, inputNode, ctrlNode, topNode, bottomNode) {
+  const { components } = parsed;
+  const isBetween = (c, a, b) => c.n1 === a && c.n2 === b || c.n1 === b && c.n2 === a;
+  const others = components.filter((c) => c !== active);
+  const baseResistor = requireComponent(active.line, others.find((c) => c.kind === "R" && isBetween(c, inputNode, ctrlNode)), "\u57FA\u6781\u4E32\u8054\u7535\u963B");
+  const emitterResistor = others.find((c) => c.kind === "R" && isBetween(c, bottomNode, bottom));
+  const used = /* @__PURE__ */ new Set([active, inputSource, topResistor, supplySource, baseResistor, emitterResistor]);
+  const extra = components.find((c) => !used.has(c));
+  if (extra) fail(extra.line, `\u4E09\u6781\u7BA1\u5F00\u5173\u5E03\u5C40\u6682\u4E0D\u652F\u6301\u989D\u5916\u652F\u8DEF ${extra.name}`);
+  const canvas = createCanvas();
+  const groundY = 530, railY = 50, baseY = 300, collectorY = 225;
+  const inputX = 70, supplyX = 620, qx = 360, qy = baseY;
+  const q = canvas.add(
+    active.name,
+    active.kind,
+    active.value,
+    qx,
+    qy,
+    0,
+    { labelX: 32, labelY: -2, labelAnchor: "start" }
+  );
+  const qCtrl = canvas.pin(q, "B"), qTop = canvas.pin(q, "C"), qBottom = canvas.pin(q, "E");
+  const input = canvas.add(inputSource.name, "V", inputSource.value, inputX, (baseY + groundY) / 2, sourceAngle(inputSource, inputNode));
+  const inputTop = canvas.pin(input, inputSource.n1 === inputNode ? 1 : 2);
+  const inputBottom = canvas.pin(input, inputSource.n1 === inputNode ? 2 : 1);
+  canvas.segment(inputX, baseY, inputX, inputTop.y);
+  canvas.segment(inputX, inputBottom.y, inputX, groundY);
+  const basePoint = canvas.add(baseResistor.name, "R", baseResistor.value, (inputX + qCtrl.x) / 2, baseY, 0);
+  canvas.segment(inputX, baseY, canvas.pin(basePoint, 1).x, baseY);
+  canvas.segment(canvas.pin(basePoint, 2).x, baseY, qCtrl.x, qCtrl.y);
+  const supply = canvas.add(supplySource.name, "V", supplySource.value, supplyX, (railY + groundY) / 2, sourceAngle(supplySource, supplyNode));
+  const supplyTop = canvas.pin(supply, supplySource.n1 === supplyNode ? 1 : 2);
+  const supplyBottom = canvas.pin(supply, supplySource.n1 === supplyNode ? 2 : 1);
+  canvas.segment(supplyX, railY, supplyX, supplyTop.y);
+  canvas.segment(supplyX, supplyBottom.y, supplyX, groundY);
+  const loadPoint = canvas.add(topResistor.name, "R", topResistor.value, qTop.x, (railY + collectorY) / 2, 90);
+  const load1 = canvas.pin(loadPoint, 1), load2 = canvas.pin(loadPoint, 2);
+  canvas.segment(supplyX, railY, qTop.x, railY);
+  canvas.segment(qTop.x, railY, load1.x, load1.y);
+  canvas.segment(load2.x, load2.y, qTop.x, qTop.y);
+  if (emitterResistor) {
+    const re = canvas.add(emitterResistor.name, "R", emitterResistor.value, qBottom.x, (qBottom.y + groundY) / 2, 90);
+    canvas.segment(qBottom.x, qBottom.y, qBottom.x, canvas.pin(re, 1).y);
+    canvas.segment(qBottom.x, canvas.pin(re, 2).y, qBottom.x, groundY);
+  } else {
+    canvas.segment(qBottom.x, qBottom.y, qBottom.x, groundY);
+  }
+  canvas.segment(inputX, groundY, supplyX, groundY);
+  canvas.dot(qBottom.x, groundY);
+  const groundX = 300;
+  canvas.dot(groundX, groundY);
+  canvas.node(inputNode, inputX, baseY, { labelOffsetY: -12, dot: false });
+  if (visibleName(supplyNode)) canvas.node(supplyNode, supplyTop.x, railY, { labelOffsetY: -12, dot: false });
+  if (visibleName(topNode)) canvas.node(topNode, qTop.x, collectorY, { labelOffsetY: -10, dot: false });
+  if (visibleName(ctrlNode)) canvas.node(ctrlNode, qCtrl.x - 12, baseY, { labelOffsetY: -10, dot: false });
+  if (visibleName(bottomNode) && bottomNode !== bottom) canvas.node(bottomNode, qBottom.x, qBottom.y, { labelOffsetY: 22, dot: false });
+  const block2 = canvas.finish({
+    ground: { x: groundX, y: groundY },
+    top: { x: inputX, y: baseY },
+    bottomSpan: [inputX, supplyX]
+  });
+  block2.hideTopLabel = true;
+  return block2;
+}
+function layoutBjtBias(parsed, bottom, active, topResistor, supplySource, supplyNode, ctrlNode, topNode, bottomNode) {
+  const { components } = parsed;
+  const isBetween = (c, a, b) => c.n1 === a && c.n2 === b || c.n1 === b && c.n2 === a;
+  const others = components.filter((c) => c !== active);
+  const biasTop = others.find((c) => c.kind === "R" && c !== topResistor && isBetween(c, supplyNode, ctrlNode));
+  const biasBottom = others.find((c) => c.kind === "R" && isBetween(c, ctrlNode, bottom));
+  const emitterResistor = others.find((c) => c.kind === "R" && isBetween(c, bottomNode, bottom));
+  if (!biasTop || !biasBottom || !emitterResistor) {
+    fail(active.line, `${active.name} \u7684\u504F\u7F6E\u7535\u8DEF\u9700\u8981\u4E0A\u3001\u4E0B\u504F\u7F6E\u7535\u963B\u548C\u53D1\u5C04\u6781\u7535\u963B`);
+  }
+  const used = /* @__PURE__ */ new Set([active, topResistor, supplySource, biasTop, biasBottom, emitterResistor]);
+  const extra = components.find((c) => !used.has(c));
+  if (extra) fail(extra.line, `\u4E09\u6781\u7BA1\u504F\u7F6E\u5E03\u5C40\u6682\u4E0D\u652F\u6301\u989D\u5916\u652F\u8DEF ${extra.name}`);
+  const canvas = createCanvas();
+  const groundY = 530, railY = 50, baseY = 300, collectorY = 225;
+  const supplyX = 70, biasX = 270, qx = 400, qy = baseY;
+  const q = canvas.add(
+    active.name,
+    active.kind,
+    active.value,
+    qx,
+    qy,
+    0,
+    { labelX: 32, labelY: -2, labelAnchor: "start" }
+  );
+  const qCtrl = canvas.pin(q, "B"), qTop = canvas.pin(q, "C"), qBottom = canvas.pin(q, "E");
+  const supply = canvas.add(supplySource.name, "V", supplySource.value, supplyX, (railY + groundY) / 2, sourceAngle(supplySource, supplyNode));
+  const supplyTop = canvas.pin(supply, supplySource.n1 === supplyNode ? 1 : 2);
+  const supplyBottom = canvas.pin(supply, supplySource.n1 === supplyNode ? 2 : 1);
+  canvas.segment(supplyX, railY, supplyX, supplyTop.y);
+  canvas.segment(supplyX, supplyBottom.y, supplyX, groundY);
+  const topBias = canvas.add(biasTop.name, "R", biasTop.value, biasX, (railY + baseY) / 2, 90);
+  const bottomBias = canvas.add(biasBottom.name, "R", biasBottom.value, biasX, (baseY + groundY) / 2, 90);
+  canvas.segment(biasX, railY, biasX, canvas.pin(topBias, 1).y);
+  canvas.segment(biasX, canvas.pin(topBias, 2).y, biasX, baseY);
+  canvas.segment(biasX, baseY, biasX, canvas.pin(bottomBias, 1).y);
+  canvas.segment(biasX, canvas.pin(bottomBias, 2).y, biasX, groundY);
+  canvas.segment(biasX, baseY, qCtrl.x, qCtrl.y);
+  canvas.dot(biasX, railY);
+  canvas.dot(biasX, baseY);
+  const collector = canvas.add(topResistor.name, "R", topResistor.value, qTop.x, (railY + collectorY) / 2, 90);
+  canvas.segment(supplyX, railY, qTop.x, railY);
+  canvas.segment(qTop.x, railY, qTop.x, canvas.pin(collector, 1).y);
+  canvas.segment(qTop.x, canvas.pin(collector, 2).y, qTop.x, qTop.y);
+  const re = canvas.add(emitterResistor.name, "R", emitterResistor.value, qBottom.x, (qBottom.y + groundY) / 2, 90);
+  canvas.segment(qBottom.x, qBottom.y, qBottom.x, canvas.pin(re, 1).y);
+  canvas.segment(qBottom.x, canvas.pin(re, 2).y, qBottom.x, groundY);
+  canvas.segment(supplyBottom.x, groundY, qBottom.x, groundY);
+  canvas.dot(biasX, groundY);
+  const groundX = 340;
+  canvas.dot(groundX, groundY);
+  if (visibleName(supplyNode)) canvas.node(supplyNode, supplyTop.x, railY, { labelOffsetY: -12, dot: false });
+  if (visibleName(ctrlNode)) canvas.node(ctrlNode, biasX, baseY, { labelOffsetY: -10, dot: false });
+  if (visibleName(topNode)) canvas.node(topNode, qTop.x, collectorY, { labelOffsetY: -10, dot: false });
+  if (visibleName(bottomNode)) canvas.node(bottomNode, qBottom.x, qBottom.y, { labelOffsetY: 22, dot: false });
+  const block2 = canvas.finish({
+    ground: { x: groundX, y: groundY },
+    top: { x: supplyX, y: railY },
+    bottomSpan: [supplyX, qBottom.x]
+  });
+  block2.hideTopLabel = true;
+  return block2;
+}
+function layoutBjtFollower(parsed, bottom, active, supplySource, inputSource, inputNode, ctrlNode, topNode, bottomNode) {
+  const { components } = parsed;
+  const isBetween = (c, a, b) => c.n1 === a && c.n2 === b || c.n1 === b && c.n2 === a;
+  const others = components.filter((c) => c !== active);
+  const couplingInput = others.find((c) => c.kind === "C" && (c.n1 === ctrlNode || c.n2 === ctrlNode) && !(c.n1 === topNode || c.n2 === topNode));
+  const outputCap = others.find((c) => c.kind === "C" && (c.n1 === bottomNode || c.n2 === bottomNode));
+  if (!couplingInput || !outputCap) {
+    fail(active.line, `${active.name} \u7684\u5C04\u6781\u8DDF\u968F\u5668\u9700\u8981\u8F93\u5165\u548C\u8F93\u51FA\u8026\u5408\u7535\u5BB9`);
+  }
+  const outputNode = outputCap.n1 === bottomNode ? outputCap.n2 : outputCap.n1;
+  const biasTop = others.find((c) => c.kind === "R" && isBetween(c, topNode, ctrlNode));
+  const biasBottom = others.find((c) => c.kind === "R" && isBetween(c, ctrlNode, bottom));
+  const emitterResistor = others.find((c) => c.kind === "R" && isBetween(c, bottomNode, bottom));
+  const load = others.find((c) => c.kind === "R" && isBetween(c, outputNode, bottom));
+  if (!biasTop || !biasBottom || !emitterResistor || !load) {
+    fail(active.line, `${active.name} \u7684\u5C04\u6781\u8DDF\u968F\u5668\u9700\u8981\u5B8C\u6574\u504F\u7F6E\u3001\u53D1\u5C04\u6781\u7535\u963B\u548C\u8D1F\u8F7D\u652F\u8DEF`);
+  }
+  const used = /* @__PURE__ */ new Set([active, supplySource, inputSource, couplingInput, outputCap, biasTop, biasBottom, emitterResistor, load]);
+  const extra = components.find((c) => !used.has(c));
+  if (extra) fail(extra.line, `\u5C04\u6781\u8DDF\u968F\u5668\u5E03\u5C40\u6682\u4E0D\u652F\u6301\u989D\u5916\u652F\u8DEF ${extra.name}`);
+  const canvas = createCanvas();
+  const groundY = 530, railY = 50, baseY = 300;
+  const supplyX = 70, inputX = 185, biasX = 330, qx = 440, qy = baseY, outX = 630;
+  const q = canvas.add(
+    active.name,
+    active.kind,
+    active.value,
+    qx,
+    qy,
+    0,
+    { labelX: 32, labelY: -2, labelAnchor: "start" }
+  );
+  const qCtrl = canvas.pin(q, "B"), qTop = canvas.pin(q, "C"), qBottom = canvas.pin(q, "E");
+  const supply = canvas.add(supplySource.name, "V", supplySource.value, supplyX, (railY + groundY) / 2, sourceAngle(supplySource, topNode));
+  const supplyTop = canvas.pin(supply, supplySource.n1 === topNode ? 1 : 2);
+  const supplyBottom = canvas.pin(supply, supplySource.n1 === topNode ? 2 : 1);
+  canvas.segment(supplyX, railY, supplyX, supplyTop.y);
+  canvas.segment(supplyX, supplyBottom.y, supplyX, groundY);
+  const input = canvas.add(inputSource.name, "V", inputSource.value, inputX, (baseY + groundY) / 2, sourceAngle(inputSource, inputNode));
+  const inputTop = canvas.pin(input, inputSource.n1 === inputNode ? 1 : 2);
+  const inputBottom = canvas.pin(input, inputSource.n1 === inputNode ? 2 : 1);
+  canvas.segment(inputX, baseY, inputX, inputTop.y);
+  canvas.segment(inputX, inputBottom.y, inputX, groundY);
+  canvas.dot(inputX, baseY);
+  const topBias = canvas.add(biasTop.name, "R", biasTop.value, biasX, (railY + baseY) / 2, 90);
+  const bottomBias = canvas.add(biasBottom.name, "R", biasBottom.value, biasX, (baseY + groundY) / 2, 90);
+  canvas.segment(biasX, railY, biasX, canvas.pin(topBias, 1).y);
+  canvas.segment(biasX, canvas.pin(topBias, 2).y, biasX, baseY);
+  canvas.segment(biasX, baseY, biasX, canvas.pin(bottomBias, 1).y);
+  canvas.segment(biasX, canvas.pin(bottomBias, 2).y, biasX, groundY);
+  canvas.dot(biasX, railY);
+  canvas.dot(biasX, baseY);
+  const cin = canvas.add(couplingInput.name, couplingInput.kind, couplingInput.value, (inputX + biasX) / 2, baseY, 0);
+  canvas.segment(inputX, baseY, canvas.pin(cin, 1).x, baseY);
+  canvas.segment(canvas.pin(cin, 2).x, baseY, qCtrl.x, qCtrl.y);
+  canvas.segment(supplyX, railY, qTop.x, railY);
+  canvas.segment(qTop.x, railY, qTop.x, qTop.y);
+  const re = canvas.add(emitterResistor.name, "R", emitterResistor.value, qBottom.x, (qBottom.y + groundY) / 2, 90);
+  canvas.segment(qBottom.x, qBottom.y, qBottom.x, canvas.pin(re, 1).y);
+  canvas.segment(qBottom.x, canvas.pin(re, 2).y, qBottom.x, groundY);
+  const emitterY = qBottom.y;
+  const cout = canvas.add(outputCap.name, outputCap.kind, outputCap.value, (qBottom.x + outX) / 2, emitterY, 0);
+  canvas.segment(qBottom.x, emitterY, canvas.pin(cout, 1).x, emitterY);
+  canvas.segment(canvas.pin(cout, 2).x, emitterY, outX, emitterY);
+  canvas.dot(qBottom.x, emitterY);
+  const outputLoad = canvas.add(load.name, "R", load.value, outX, (emitterY + groundY) / 2, 90);
+  canvas.segment(outX, emitterY, outX, canvas.pin(outputLoad, 1).y);
+  canvas.segment(outX, canvas.pin(outputLoad, 2).y, outX, groundY);
+  canvas.dot(outX, emitterY);
+  canvas.segment(supplyX, groundY, outX, groundY);
+  for (const x of [inputX, biasX, qBottom.x]) if (x > supplyX && x < outX) canvas.dot(x, groundY);
+  const groundX = 365;
+  canvas.dot(groundX, groundY);
+  if (visibleName(topNode)) canvas.node(topNode, supplyTop.x, railY, { labelOffsetY: -12, dot: false });
+  if (visibleName(inputNode)) canvas.node(inputNode, inputX, baseY, { labelOffsetY: -12, dot: false });
+  canvas.node(outputNode, outX, emitterY);
+  const block2 = canvas.finish({
+    ground: { x: groundX, y: groundY },
+    top: { x: inputX, y: baseY },
+    bottomSpan: [supplyX, outX]
+  });
+  block2.hideTopLabel = true;
+  return block2;
+}
 function layoutTransistor(parsed, bottom) {
   const { components } = parsed;
   const active = requireComponent(components[0].line, components.find((c) => transistorKinds.has(c.kind)), "\u4E09\u6781\u7BA1\u6216 MOS \u5668\u4EF6");
@@ -6174,24 +6386,42 @@ function layoutTransistor(parsed, bottom) {
   const ctrlNode = active.nodes[1], topNode = active.nodes[0], bottomNode = active.nodes[2];
   const others = components.filter((c) => c !== active);
   const isBetween = (c, a, b) => c.n1 === a && c.n2 === b || c.n1 === b && c.n2 === a;
-  const topResistor = requireComponent(active.line, others.find((c) => c.kind === "R" && (c.n1 === topNode || c.n2 === topNode)), "\u96C6\u7535\u6781\u6216\u6F0F\u6781\u8D1F\u8F7D\u7535\u963B");
-  const supplyNode = topResistor.n1 === topNode ? topResistor.n2 : topResistor.n1;
   const sources = others.filter((c) => c.kind === "V");
   const hasNode = (c, node) => c.n1 === node || c.n2 === node;
+  const collectorResistor = others.find((c) => c.kind === "R" && hasNode(c, topNode) && !isBetween(c, topNode, ctrlNode));
+  if (isBJT && !collectorResistor) {
+    const supplySource2 = sources.find((c) => isBetween(c, topNode, bottom));
+    if (supplySource2) {
+      const inputSource2 = sources.find((c) => c !== supplySource2 && hasNode(c, bottom));
+      const inputNode2 = inputSource2 ? inputSource2.n1 === bottom ? inputSource2.n2 : inputSource2.n1 : null;
+      if (inputSource2) return layoutBjtFollower(parsed, bottom, active, supplySource2, inputSource2, inputNode2, ctrlNode, topNode, bottomNode);
+    }
+  }
+  const topResistor = requireComponent(active.line, collectorResistor, "\u96C6\u7535\u6781\u6216\u6F0F\u6781\u8D1F\u8F7D\u7535\u963B");
+  const supplyNode = topResistor.n1 === topNode ? topResistor.n2 : topResistor.n1;
   const supplySource = requireComponent(active.line, sources.find((c) => hasNode(c, supplyNode) && hasNode(c, bottom)), "\u4E3B\u7535\u6E90");
-  const inputSource = requireComponent(active.line, sources.find((c) => c !== supplySource && hasNode(c, bottom)), "\u8F93\u5165\u4FE1\u53F7\u6E90");
-  const inputNode = inputSource.n1 === bottom ? inputSource.n2 : inputSource.n1;
-  const couplingInput = requireComponent(active.line, others.find((c) => c.kind === "C" && hasNode(c, ctrlNode) && !hasNode(c, topNode)), "\u8F93\u5165\u8026\u5408\u7535\u5BB9");
+  const inputSource = sources.find((c) => c !== supplySource && hasNode(c, bottom));
+  const inputNode = inputSource ? inputSource.n1 === bottom ? inputSource.n2 : inputSource.n1 : null;
+  const couplingInput = others.find((c) => c.kind === "C" && hasNode(c, ctrlNode) && !hasNode(c, topNode));
+  const outputCap = others.find((c) => c.kind === "C" && hasNode(c, topNode));
+  if (isBJT && !couplingInput && !outputCap) {
+    if (inputSource) return layoutBjtSwitch(parsed, bottom, active, inputSource, topResistor, supplySource, supplyNode, inputNode, ctrlNode, topNode, bottomNode);
+    return layoutBjtBias(parsed, bottom, active, topResistor, supplySource, supplyNode, ctrlNode, topNode, bottomNode);
+  }
+  requireComponent(active.line, inputSource, "\u8F93\u5165\u4FE1\u53F7\u6E90");
+  requireComponent(active.line, couplingInput, "\u8F93\u5165\u8026\u5408\u7535\u5BB9");
   const inputCapNode = couplingInput.n1 === ctrlNode ? couplingInput.n2 : couplingInput.n1;
   const biasTop = others.find((c) => c !== topResistor && isBetween(c, supplyNode, ctrlNode));
   const biasBottom = others.find((c) => c.kind === "R" && isBetween(c, ctrlNode, bottom) && c !== topResistor);
   const emitterResistor = others.find((c) => c.kind === "R" && isBetween(c, bottomNode, bottom));
-  const outputCap = others.find((c) => c.kind === "C" && hasNode(c, topNode));
   const outputNode = outputCap ? outputCap.n1 === topNode ? outputCap.n2 : outputCap.n1 : null;
   const load = outputNode && others.find((c) => c.kind === "R" && isBetween(c, outputNode, bottom));
   if (!biasTop || !biasBottom || !emitterResistor || !outputCap || !load) {
     fail(active.line, `${active.name} \u6240\u5728\u653E\u5927\u7535\u8DEF\u7684\u81EA\u52A8\u5E03\u5C40\u9700\u8981\u5B8C\u6574\u7684\u504F\u7F6E\u3001\u8F93\u5165/\u8F93\u51FA\u8026\u5408\u4E0E\u8D1F\u8F7D\u652F\u8DEF`);
   }
+  const bypassCap = isBJT ? others.find((c) => c.kind === "C" && isBetween(c, bottomNode, bottom)) : void 0;
+  const extra = others.find((c) => ![topResistor, supplySource, inputSource, couplingInput, biasTop, biasBottom, emitterResistor, outputCap, load, bypassCap].includes(c));
+  if (extra) fail(extra.line, `\u6676\u4F53\u7BA1\u653E\u5927\u7535\u8DEF\u5E03\u5C40\u6682\u4E0D\u652F\u6301\u989D\u5916\u652F\u8DEF ${extra.name}`);
   const canvas = createCanvas();
   const groundY = 530;
   const railY = 50;
@@ -6252,10 +6482,18 @@ function layoutTransistor(parsed, bottom) {
   const re1 = canvas.pin(re, "1"), re2 = canvas.pin(re, "2");
   canvas.path([[qBottom.x, qBottom.y], [qBottom.x, re1.y]]);
   canvas.path([[re2.x, re2.y], [re2.x, groundY]]);
-  const cout = canvas.add(outputCap.name, outputCap.kind, outputCap.value, (qTop.x + 630) / 2, collectorY, 0);
+  if (bypassCap) {
+    const ceX = qBottom.x + 118;
+    const ce = canvas.add(bypassCap.name, bypassCap.kind, bypassCap.value, ceX, (qBottom.y + groundY) / 2, 90);
+    canvas.segment(qBottom.x, qBottom.y, ceX, qBottom.y);
+    canvas.dot(qBottom.x, qBottom.y);
+    canvas.segment(ceX, qBottom.y, ceX, canvas.pin(ce, "1").y);
+    canvas.segment(ceX, canvas.pin(ce, "2").y, ceX, groundY);
+  }
+  const outX = bypassCap ? 700 : 630;
+  const cout = canvas.add(outputCap.name, outputCap.kind, outputCap.value, (qTop.x + outX) / 2, collectorY, 0);
   const cout1 = canvas.pin(cout, "1"), cout2 = canvas.pin(cout, "2");
   canvas.segment(qTop.x, collectorY, cout1.x, cout1.y);
-  const outX = 630;
   canvas.segment(cout2.x, cout2.y, outX, collectorY);
   const rout = canvas.add(load.name, load.kind, load.value, outX, (collectorY + groundY) / 2, 90);
   const rout1 = canvas.pin(rout, "1"), rout2 = canvas.pin(rout, "2");
@@ -6264,7 +6502,7 @@ function layoutTransistor(parsed, bottom) {
   canvas.dot(outX, collectorY);
   canvas.node("out", outX, collectorY);
   canvas.segment(supplyBottom.x, groundY, outX, groundY);
-  for (const x of [inputBottom.x, biasX, re2.x, outX]) {
+  for (const x of [inputBottom.x, biasX, re2.x, bypassCap ? qBottom.x + 118 : re2.x]) {
     if (x > supplyBottom.x && x < outX) canvas.dot(x, groundY);
   }
   const groundX = 365;
