@@ -5952,7 +5952,7 @@ function requireComponent(line, component, description) {
   if (!component) fail(line, `\u65E0\u6CD5\u8BC6\u522B\u7535\u8DEF\u7ED3\u6784\uFF1A\u7F3A\u5C11${description}`);
   return component;
 }
-function layoutLayeredNetwork(parsed, bottom) {
+function layoutLayeredNetwork(parsed, bottom, { nodeLabelsAbove = false } = {}) {
   const { components, nodeOrder } = parsed;
   const nodes = nodeOrder.filter((node) => node !== bottom);
   const nodeIndex = new Map(nodes.map((node, index) => [node, index]));
@@ -6047,7 +6047,7 @@ function layoutLayeredNetwork(parsed, bottom) {
       }
       if (degree > 2) canvas.dot(x, nodeRowY);
     }
-    canvas.node(nodes[index], min, labelY, { dot: false, labelOffsetY: 22 });
+    canvas.node(nodes[index], min, labelY, { dot: false, labelOffsetY: nodeLabelsAbove ? -10 : 22 });
   }
   if (minColumn !== maxColumn) canvas.segment(minColumn, groundY, maxColumn, groundY);
   const groundX = (minColumn + maxColumn) / 2;
@@ -6980,6 +6980,8 @@ function assignLevels(parsed, bottom) {
       }
     }
   }
+  const supernode = nodeOrder.length === 3 && nodeOrder.every((node) => node === bottom || levels.get(node) === 1) && components.some((comp) => comp.kind === "V" && comp.n1 !== bottom && comp.n2 !== bottom && comp.n1 !== comp.n2);
+  if (supernode) return { levels, supernode };
   for (let pass = 0; pass < nodeOrder.length; pass++) {
     let changed = false;
     for (const comp of components) {
@@ -6992,7 +6994,7 @@ function assignLevels(parsed, bottom) {
     }
     if (!changed) break;
   }
-  return levels;
+  return { levels, supernode };
 }
 function parseSpice(source, options = {}) {
   const parsed = parseNetlist(source);
@@ -7000,10 +7002,10 @@ function parseSpice(source, options = {}) {
   const allTwoPin = parsed.components.every((component) => ["R", "C", "L", "V", "I", "D", "F"].includes(component.kind));
   let block2;
   if (allTwoPin) {
-    const levels = assignLevels(parsed, bottom);
+    const { levels, supernode } = assignLevels(parsed, bottom);
     const nonGroundLevels = new Set(parsed.nodeOrder.filter((node) => node !== bottom).map((node) => levels.get(node)));
     if (nonGroundLevels.size === 1 && nonGroundLevels.has(1)) {
-      block2 = layoutLayeredNetwork(parsed, bottom);
+      block2 = layoutLayeredNetwork(parsed, bottom, { nodeLabelsAbove: supernode });
     } else {
       try {
         const tree = buildTree(parsed, parsed.components.map((component) => component.order), top, bottom);

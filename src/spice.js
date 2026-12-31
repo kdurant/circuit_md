@@ -550,6 +550,12 @@ function assignLevels(parsed, bottom) {
             }
         }
     }
+    // 两节点超节点保留同层布局，让跨接的电压源水平布置。
+    const supernode = nodeOrder.length === 3
+        && nodeOrder.every(node => node === bottom || levels.get(node) === 1)
+        && components.some(comp => comp.kind === 'V' && comp.n1 !== bottom && comp.n2 !== bottom && comp.n1 !== comp.n2);
+    if (supernode) return { levels, supernode };
+
     // 电压源正端比负端高一层，避免把串联电源支路压成同层水平连接。
     for (let pass = 0; pass < nodeOrder.length; pass++) {
         let changed = false;
@@ -563,7 +569,7 @@ function assignLevels(parsed, bottom) {
         }
         if (!changed) break;
     }
-    return levels;
+    return { levels, supernode };
 }
 
 export function parseSpice(source, options = {}) {
@@ -572,10 +578,10 @@ export function parseSpice(source, options = {}) {
     const allTwoPin = parsed.components.every(component => ['R', 'C', 'L', 'V', 'I', 'D', 'F'].includes(component.kind));
     let block;
     if (allTwoPin) {
-        const levels = assignLevels(parsed, bottom);
+        const { levels, supernode } = assignLevels(parsed, bottom);
         const nonGroundLevels = new Set(parsed.nodeOrder.filter(node => node !== bottom).map(node => levels.get(node)));
         if (nonGroundLevels.size === 1 && nonGroundLevels.has(1)) {
-            block = layoutLayeredNetwork(parsed, bottom);
+            block = layoutLayeredNetwork(parsed, bottom, { nodeLabelsAbove: supernode });
         } else {
             try {
                 const tree = buildTree(parsed, parsed.components.map(component => component.order), top, bottom);

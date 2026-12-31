@@ -138,7 +138,7 @@ function requireComponent(line, component, description) {
     return component;
 }
 
-export function layoutLayeredNetwork(parsed, bottom) {
+export function layoutLayeredNetwork(parsed, bottom, { nodeLabelsAbove = false } = {}) {
     const { components, nodeOrder } = parsed;
     const nodes = nodeOrder.filter(node => node !== bottom);
     const nodeIndex = new Map(nodes.map((node, index) => [node, index]));
@@ -237,7 +237,7 @@ export function layoutLayeredNetwork(parsed, bottom) {
             }
             if (degree > 2) canvas.dot(x, nodeRowY);
         }
-        canvas.node(nodes[index], min, labelY, { dot: false, labelOffsetY: 22 });
+        canvas.node(nodes[index], min, labelY, { dot: false, labelOffsetY: nodeLabelsAbove ? -10 : 22 });
     }
 
     if (minColumn !== maxColumn) canvas.segment(minColumn, groundY, maxColumn, groundY);

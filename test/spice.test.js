@@ -250,6 +250,27 @@ test('verify.md 中的 SPICE 电路全部可以正常渲染', () => {
     assert.deepEqual(buildNetlist(blocks[9]).components.map(c => c.name), ['V1', 'RIN', 'RF', 'E1', 'RP', 'CP', 'E2', 'RL']);
 });
 
+test('两节点超节点的浮置电压源水平跨接，节点标签位于支路上方', () => {
+    const source = `I1 0 v1 DC 4
+R1 v1 0 2
+V1 v1 v2 DC 5
+R2 v2 0 3`;
+    const { layout } = parseCircuit(source);
+    const points = Object.fromEntries(layout.components.map(point => [point.name, point]));
+    const v2 = layout.labels.find(label => label.text === 'v2');
+    assert.equal(points.V1.angle, 0);
+    assert.equal(points.R2.angle, 90);
+    assert.ok(points.R1.cx < points.V1.cx && points.V1.cx < points.R2.cx);
+    assert.equal(v2.x - 10, points.R2.cx);
+    assert.ok(v2.y < points.V1.cy && points.V1.cy < points.R2.cy);
+    assert.ok(layout.wires.some(([x1, y1, x2, y2]) =>
+        x1 > points.V1.cx && x2 === points.R2.cx && y1 === points.V1.cy && y2 === y1));
+    assert.ok(layout.wires.some(([x1, y1, x2, y2]) =>
+        x1 === points.R2.cx && x2 === x1 && y1 === points.V1.cy && y2 < points.R2.cy));
+    const reversed = parseCircuit(source.replace('V1 v1 v2', 'V1 v2 v1'));
+    assert.equal(reversed.layout.components.find(point => point.name === 'V1').angle, 180);
+});
+
 test('非串并联二端网络回退到通用布局，无接地支路的节点不落地', () => {
     const source = `V1 n1 0 DC 30
 R1 n1 n2 5
