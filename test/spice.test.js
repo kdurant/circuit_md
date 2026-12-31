@@ -115,6 +115,23 @@ test('SPICE 语法错误和不支持的结构给出带行号的提示', () => {
     assert.throws(() => renderCircuit('.op\n.end'), /SPICE 网表中没有可绘制的元件/);
 });
 
+test('独立源标签保留 AC 幅值，纯直流标签保持不变', () => {
+    const source = `V1 in 0 AC 20
+R1 in b 12k
+R2 b 0 45k
+C1 b 0 1u
+L1 b 0 60m
+.control
+    ac dec 200 1 100k
+    print vm(b) vp(b)
+.endc
+.end`;
+    assert.match(renderCircuit(source), />V1 AC 20 V<\/tspan>/);
+    assert.match(renderCircuit(source.replace('AC 20', 'DC 20')), />V1 20 V<\/tspan>/);
+    assert.match(renderCircuit('I1 in 0 DC 0 ac=1m\nR1 in 0 1k'), />I1 DC 0 A · AC 1 mA<\/tspan>/);
+    assert.match(renderCircuit('V1 in 0 DC 0 AC 1 SIN(0 1 1k)\nR1 in 0 1k'), />V1 SIN · AC 1 V<\/tspan>/);
+});
+
 test('F 源通过电压源位号读取控制电流，按输出端顺序绘制箭头', () => {
     const source = `I1 0 v1 DC 20
 R1 v1 0 1
@@ -212,7 +229,7 @@ test('verify.md 中的 SPICE 电路全部可以正常渲染', () => {
             escapeXml(kind === 'OPAMP' ? value : `${name} ${value}`)));
     }
     const rlc = renderCircuit(blocks.find(block => block.includes('# Series RLC resonance')));
-    assert.match(rlc, />V1 1 V<\/tspan>/);
+    assert.match(rlc, />V1 AC 1 V<\/tspan>/);
     assert.match(rlc, />L1 10 mH<\/tspan>/);
     assert.match(rlc, />C1 100 nF<\/tspan>/);
     assert.match(rlc, />R1 100 Ω<\/tspan>/);

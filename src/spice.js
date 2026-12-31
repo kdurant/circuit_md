@@ -56,6 +56,22 @@ function formatValue(raw, kind) {
     return `${number} ${scale}${unit}`.replace(/\s+/g, ' ').trim();
 }
 
+function formatSourceValue(tokens, kind) {
+    const acIndex = tokens.findIndex(token => /^ac(?:=|$)/i.test(token));
+    const acToken = tokens[acIndex];
+    const amplitude = acToken?.includes('=') ? acToken.slice(3) : tokens[acIndex + 1];
+    const acLabel = acIndex >= 0 && amplitude ? `AC ${formatValue(amplitude, kind)}` : '';
+    const waveform = tokens.find(token => /^[A-Za-z]+\(/.test(token));
+    if (waveform) {
+        const name = waveform.slice(0, waveform.indexOf('(')).toUpperCase();
+        return acLabel ? `${name} · ${acLabel}` : name;
+    }
+    if (acIndex === 0) return acLabel || tokens[0];
+    const raw = /^dc$/i.test(tokens[0]) && tokens[1] !== undefined ? tokens[1] : tokens[0];
+    const value = formatValue(raw, kind);
+    return acLabel ? `DC ${value} · ${acLabel}` : value;
+}
+
 function preprocess(source) {
     const result = [];
     for (const [index, raw] of source.split(/\r?\n/).entries()) {
@@ -220,16 +236,7 @@ function parseNetlist(source) {
         } else if (type === 'D') {
             value = tokens[3];
         } else if (type === 'V' || type === 'I') {
-            const rest = tokens.slice(3);
-            const waveform = rest.find(token => /^[A-Za-z]+\(/i.test(token));
-            if (waveform) {
-                value = /^([A-Za-z]+)\(/i.exec(waveform)[1].toUpperCase();
-            } else {
-                let raw = rest[0];
-                if (/^dc$/i.test(raw) && rest[1] !== undefined) raw = rest[1];
-                else if (/^ac$/i.test(raw) && rest[1] !== undefined) raw = rest[1];
-                value = formatValue(raw, type);
-            }
+            value = formatSourceValue(tokens.slice(3), type);
         } else {
             value = formatValue(tokens[3], type);
         }
