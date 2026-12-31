@@ -117,12 +117,23 @@ function leadingCaption(source) {
     return comments;
 }
 
+function getTitleStatement(statements) {
+    const [first, next] = statements.filter(entry => entry.text);
+    if (first?.line !== 1 || !/^\.(?:param|model|subckt)\b/i.test(next?.text ?? '')) return;
+    const fields = first.text.split(/\s+/);
+    // 首行像 V/I 位号但后面是纯文字，且下一条是定义指令时，将其作为标题。
+    if (/^[VI][\w.-]*$/i.test(fields[0]) && fields.length >= 5 &&
+        fields.slice(1).every(field => /^[A-Za-z]+$/.test(field)) &&
+        fields.slice(3).every(field => !/^(?:DC|AC|PULSE|SIN|EXP|PWL|SFFM|AM|TRNOISE|TRRANDOM)$/i.test(field))) return first;
+}
+
 function createScope() {
     const components = [];
     const nodeOrder = [];
     const nodeSet = new Set();
     const names = new Set();
     const portNames = new Map();
+    const modelTypes = new Map();
     const normalizePin = token => portNames.get(token.toUpperCase()) ?? normalizeNode(token);
 
     const addNode = node => {
@@ -131,7 +142,7 @@ function createScope() {
             nodeOrder.push(node);
         }
     };
-    return { components, nodeOrder, nodeSet, names, portNames, normalizePin, addNode };
+    return { components, nodeOrder, nodeSet, names, portNames, modelTypes, normalizePin, addNode };
 }
 
 function getPositionalTokens(tokens) {
@@ -165,40 +176,72 @@ function findOpampPorts(subcircuit) {
         (directOutput || hasBranch('R', outputStage.n1, outputPort))) return opampPorts;
 }
 
-function resolveSubcircuitInstance(components, subcircuit) {
+function resolveSubcircuitInstances(components, subcircuits) {
     const instances = components.filter(component => component.type === 'X');
-    if (!instances.length && subcircuit) fail(subcircuit.line, '暂不支持未实例化的顶层器件与子电路定义混合');
-    if (instances.length > 1) fail(instances[1].line, '自动布局当前仅支持一个子电路实例');
+    if (!instances.length && subcircuits.size) {
+        fail(subcircuits.values().next().value.line, '暂不支持未实例化的顶层器件与子电路定义混合');
+    }
+    const definitions = new Map();
+
+    function getDefinition(instance) {
+        const key = instance.model.toUpperCase();
+        const definition = subcircuits.get(key);
+        if (!definition) fail(instance.line, `${instance.name} 引用了未定义的子电路 ${instance.model}`);
+        if (instance.nodes.length !== definition.ports.length) {
+            fail(instance.line, `${instance.name} 的节点数与 .subckt ${definition.name} 的端口数不匹配`);
+        }
+        if (definitions.has(key)) {
+            const resolved = definitions.get(key);
+            if (!resolved) fail(instance.line, `${instance.name} 递归调用了子电路 ${definition.name}`);
+            return resolved;
+        }
+        definitions.set(key, null);
+        const { scope, ports, behavioralSource } = definition;
+        const children = scope.components.filter(component => component.type === 'X');
+        for (const child of children) getDefinition(child);
+        const [diode] = scope.components;
+        const diodePorts = !behavioralSource && scope.components.length === 1 && diode.kind === 'D' &&
+            ports.length === 2 && diode.n1 !== diode.n2 && ports.includes(diode.n1) && ports.includes(diode.n2)
+            ? [diode.n1, diode.n2] : undefined;
+        const opampPorts = behavioralSource || children.length ? undefined : findOpampPorts(definition);
+        const resolved = { name: definition.name, ports, diodePorts, opampPorts, hierarchical: children.length > 0, behavioralSource };
+        definitions.set(key, resolved);
+        return resolved;
+    }
+
+    let multiPinInstance;
     for (const instance of instances) {
-        if (!subcircuit || instance.model.toUpperCase() !== subcircuit.name.toUpperCase()) {
-            fail(instance.line, `${instance.name} 引用了未定义的子电路 ${instance.model}`);
+        const { name, ports, diodePorts, opampPorts, hierarchical, behavioralSource } = getDefinition(instance);
+        const nodeForPort = port => instance.nodes[ports.indexOf(port)];
+        instance.model = name;
+        instance.value = name;
+        instance.pinNames = ports;
+        if (diodePorts) {
+            instance.kind = 'D';
+            [instance.n1, instance.n2] = diodePorts.map(nodeForPort);
+            continue;
         }
-        if (instance.nodes.length !== subcircuit.ports.length) {
-            fail(instance.line, `${instance.name} 的节点数与 .subckt ${subcircuit.name} 的端口数不匹配`);
-        }
-        const opampPorts = subcircuit.behavioralSource ? undefined : findOpampPorts(subcircuit);
-        if (!opampPorts && !subcircuit.behavioralSource) {
+        if (!opampPorts && !behavioralSource && !hierarchical) {
             fail(instance.line, `${instance.name} 不符合三端理想运放或单极点运放模型`);
         }
+        if (multiPinInstance) fail(instance.line, '自动布局当前仅支持一个多端子电路实例');
+        multiPinInstance = instance;
         instance.kind = opampPorts ? 'OPAMP' : 'X';
-        instance.model = subcircuit.name;
-        instance.value = subcircuit.name;
-        instance.pinNames = subcircuit.ports;
-        if (opampPorts) instance.opampNodes = opampPorts.map(port => instance.nodes[subcircuit.ports.indexOf(port)]);
+        if (opampPorts) instance.opampNodes = opampPorts.map(nodeForPort);
     }
 }
 
 function parseNetlist(source) {
     const statements = preprocess(source);
     const main = createScope();
-    const modelTypes = new Map();
+    const subcircuits = new Map();
     const comments = leadingCaption(source);
-    let title = '';
+    const titleStatement = getTitleStatement(statements);
+    let title = titleStatement?.text ?? '';
     let subcircuit;
-    let inSubcircuit = false;
     let inControl = false;
     for (const entry of statements) {
-        if (entry.comment) continue;
+        if (entry.comment || entry === titleStatement) continue;
         const { text, line } = entry;
         if (inControl) {
             if (/^\.endc\b/i.test(text)) inControl = false;
@@ -213,9 +256,11 @@ function parseNetlist(source) {
             const command = text.split(/\s+/)[0].toLowerCase();
             if (command === '.end') break;
             if (command === '.subckt') {
-                if (subcircuit) fail(line, '暂不支持多个或嵌套的 .subckt 定义');
+                if (subcircuit) fail(line, '不支持在 .subckt 内声明另一个 .subckt，请将定义并列书写');
                 const [, name, ...ports] = splitSpiceTokens(text);
                 if (!name) fail(line, '.subckt 缺少子电路名称');
+                const key = name.toUpperCase();
+                if (subcircuits.has(key)) fail(line, `.subckt 名称 ${name} 重复`);
                 const scope = createScope();
                 const { portNames } = scope;
                 for (const port of getPositionalTokens(ports)) {
@@ -225,16 +270,16 @@ function parseNetlist(source) {
                     portNames.set(key, node);
                 }
                 subcircuit = { name, ports: [...portNames.values()], line, scope };
-                inSubcircuit = true;
+                subcircuits.set(key, subcircuit);
                 continue;
             }
             if (command === '.ends') {
-                if (!inSubcircuit) fail(line, '.ends 没有对应的 .subckt');
+                if (!subcircuit) fail(line, '.ends 没有对应的 .subckt');
                 const [, name, ...extra] = splitSpiceTokens(text);
                 if (extra.length || (name && name.toUpperCase() !== subcircuit.name.toUpperCase())) {
                     fail(line, `.ends 应结束子电路 ${subcircuit.name}`);
                 }
-                inSubcircuit = false;
+                subcircuit = undefined;
                 continue;
             }
             if (command === '.title') {
@@ -243,7 +288,8 @@ function parseNetlist(source) {
             }
             if (command === '.model') {
                 const model = /^\.model\s+(\S+)\s+([A-Za-z]+)/i.exec(text);
-                if (model) modelTypes.set(model[1].toUpperCase(), model[2].toUpperCase());
+                const scope = subcircuit?.scope ?? main;
+                if (model) scope.modelTypes.set(model[1].toUpperCase(), model[2].toUpperCase());
                 continue;
             }
             if (command === '.include' || command === '.lib') {
@@ -252,12 +298,12 @@ function parseNetlist(source) {
             if (!ignoredDirectives.test(command)) fail(line, `无法识别的 SPICE 指令 ${text.split(/\s+/)[0]}`);
             continue;
         }
-        const { components, names, normalizePin, addNode } = inSubcircuit ? subcircuit.scope : main;
+        const { components, names, normalizePin, addNode } = subcircuit?.scope ?? main;
         const tokens = splitSpiceTokens(text);
         const name = tokens[0];
         const type = name[0].toUpperCase();
-        const behavioral = type === 'B' && inSubcircuit;
-        if (!supported.has(type) && !behavioral && (type !== 'X' || inSubcircuit)) fail(line, `暂不支持的 SPICE 元件 ${name}`);
+        const behavioral = type === 'B' && subcircuit;
+        if (!supported.has(type) && !behavioral && type !== 'X') fail(line, `暂不支持的 SPICE 元件 ${name}`);
         if (tokens.length < 4) fail(line, `${name} 的 SPICE 语句不完整，应为 ${type} 位号 节点1 节点2 参数`);
         if (names.has(name.toLowerCase())) fail(line, `SPICE 位号 ${name} 重复`);
         names.add(name.toLowerCase());
@@ -327,21 +373,28 @@ function parseNetlist(source) {
         components.push(component);
     }
 
-    if (inSubcircuit) fail(subcircuit.line, `.subckt ${subcircuit.name} 缺少 .ends`);
-    const standalone = main.components.length ? undefined : subcircuit;
+    if (subcircuit) fail(subcircuit.line, `.subckt ${subcircuit.name} 缺少 .ends`);
+    const firstDefinition = subcircuits.values().next().value;
+    if (!main.components.length && subcircuits.size > 1) {
+        fail(firstDefinition.line, '有多个 .subckt 定义，请用顶层 X 实例指定要绘制的电路');
+    }
+    const standalone = main.components.length ? undefined : firstDefinition;
     if (standalone?.behavioralSource) {
         const { name, line } = standalone.behavioralSource;
         fail(line, `暂不支持单独绘制行为源 ${name}，请通过顶层 X 实例预览子电路`);
     }
-    const { components, nodeOrder, nodeSet } = standalone?.scope ?? main;
+    const { components, nodeOrder, nodeSet, modelTypes } = standalone?.scope ?? main;
     if (!components.length) fail(statements.at(-1)?.line ?? 1, 'SPICE 网表中没有可绘制的元件');
-    if (!standalone) resolveSubcircuitInstance(components, subcircuit);
+    if (!standalone || components.some(component => component.type === 'X')) {
+        resolveSubcircuitInstances(components, subcircuits);
+    }
+    const modelType = name => modelTypes.get(name.toUpperCase()) ?? main.modelTypes.get(name.toUpperCase());
     const voltageSources = new Map(components.filter(component => component.type === 'V')
         .map(component => [component.name.toUpperCase(), component.name]));
     for (const component of components) {
-        if (component.type === 'Q') component.kind = modelTypes.get(component.model.toUpperCase()) === 'PNP' ? 'PNP' : 'NPN';
-        if (component.type === 'M') component.kind = modelTypes.get(component.model.toUpperCase()) === 'PMOS' ? 'PMOS' : 'NMOS';
-        if (component.type === 'S' && modelTypes.get(component.value.toUpperCase()) !== 'SW') {
+        if (component.type === 'Q') component.kind = modelType(component.model) === 'PNP' ? 'PNP' : 'NPN';
+        if (component.type === 'M') component.kind = modelType(component.model) === 'PMOS' ? 'PMOS' : 'NMOS';
+        if (component.type === 'S' && modelType(component.value) !== 'SW') {
             fail(component.line, `${component.name} 需要已声明的 .model ${component.value} SW 模型`);
         }
         if (component.type === 'F') {

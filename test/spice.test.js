@@ -544,6 +544,76 @@ X7 n2 n5 n1 0 n3 DEMO`;
     assert.equal(cy + pins.find(pin => pin.name === 'p3').y, parts.L2.cy);
 });
 
+test('层级驱动器与六个单二极管子电路可同时渲染，保留端口极性和测流源', () => {
+    const channels = Array.from({ length: 6 }, (_, i) => `X${i + 1} ci en ldk vdd gnd HG30_CH GM={GM}`);
+    const leds = Array.from({ length: 6 }, (_, i) =>
+        `XLED${i + 6} nk${i + 6} vled DIODE_CELL\nVS${i + 6} nk${i + 6} ldk DC 0`);
+    const source = `IC-HG30 Six Channel LED Driver
+.param GM=0.35
+.subckt DIODE_CELL k a
+    D1 a k LEDMOD
+    .model LEDMOD D(IS=2.2e-15
+    + N=3)
+.ends DIODE_CELL
+.subckt IC_HG30 ci en ldk vdd gnd params: GM=0.35
+${channels.join('\n')}
+.ends IC_HG30
+.subckt HG30_CH ci en ldk vdd gnd params: GM=0.35
+    B1 cmd gnd V={
+    + max(0,V(ci,gnd))
+    + }
+    B2 ldk gnd I={V(cmd,gnd)*GM}
+.ends HG30_CH
+V1 dac 0 DC 1
+R17 dac ci 33
+R19 ci 0 10k
+V2 pwm 0 PULSE(0 3.3 100n 1n 1n 500n 1u)
+R20 pwm en 33
+R21 en 0 10k
+V3 vcc 0 DC 5
+L2 vcc vdd 350n
+C29 vdd 0 100n
+V4 vled 0 DC 6.79
+D3 ldk vled D4148
+XU12 ci en ldk vdd 0 IC_HG30 GM={GM}
+${leds.join('\n')}
+.end`;
+    const { title, layout, netlist } = parseCircuit(source);
+    assert.equal(title, 'IC-HG30 Six Channel LED Driver');
+    assert.equal(layout.components.length, 24);
+    assert.deepEqual(netlist.components.find(c => c.name === 'XLED6'), {
+        name: 'XLED6', kind: 'D', value: 'DIODE_CELL', model: 'DIODE_CELL',
+        pins: [{ name: 'k', net: 'nk6' }, { name: 'a', net: 'vled' }]
+    });
+    assert.deepEqual(netlist.nets.find(net => net.name === 'nk6').pins, ['VS6.1', 'XLED6.k']);
+    assert.deepEqual(netlist.nets.find(net => net.name === 'ldk').pins,
+        ['D3.1', 'VS10.2', 'VS11.2', 'VS6.2', 'VS7.2', 'VS8.2', 'VS9.2', 'XU12.ldk']);
+    assert.equal(netlist.components.find(c => c.name === 'XU12').kind, 'X');
+    const parts = Object.fromEntries(layout.components.map(part => [part.name, part]));
+    const driver = parts.XU12;
+    assert.deepEqual(driver.pins.filter(pin => pin.x === -driver.bodyWidth / 2).map(pin => pin.name), ['ci', 'en']);
+    assert.equal(driver.pins.find(pin => pin.name === 'vdd').y, -driver.bodyHeight / 2);
+    for (let i = 6; i <= 11; i++) {
+        const led = parts[`XLED${i}`], probe = parts[`VS${i}`];
+        assert.ok(led.cx > driver.cx && led.cy < probe.cy);
+        assert.equal(led.angle, 90);
+        assert.equal(led.cx, probe.cx);
+        assert.equal(led.cy, parts.XLED6.cy);
+    }
+    assert.equal(parts.D3.angle, 270);
+    const svg = renderCircuit(source);
+    assert.equal((svg.match(/data-name="XLED\d+"><g data-kind="D"/g) ?? []).length, 6);
+    assert.doesNotMatch(svg, /data-name="(?:X[1-6]|B[12])"/);
+
+    assert.throws(() => parseCircuit(source.replace(channels[0], channels[0].replace('HG30_CH', 'UNKNOWN'))),
+        /X1 引用了未定义的子电路 UNKNOWN/);
+    assert.throws(() => parseCircuit(source.replace(channels[0], channels[0].replace('ldk vdd', 'ldk'))),
+        /X1 的节点数.*端口数不匹配/);
+    assert.throws(() => parseCircuit(source.replace(channels[0], channels[0].replace('HG30_CH', 'IC_HG30'))),
+        /X1 递归调用了子电路 IC_HG30/);
+    assert.equal(parseCircuit('D1 in out D4148 OFF\n.model D4148 D\nV1 in 0 5\nR1 out 0 1k').title, '');
+});
+
 test('独立 .subckt 渲染内部器件，VSS 以普通端口接到底部母线', () => {
     const source = `.subckt dut VSS Vop Von
 C Von VSS 10p
@@ -578,8 +648,8 @@ test('子电路优先使用接地节点，并报告无效的定义边界', () =>
     assert.equal(parseCircuit('.subckt dut return out\nR1 out return 1k\n.ends').layout.referencePort.name, 'return');
     assert.throws(() => parseCircuit(source.replace('.ends', '.ends other')), /第 4 行.*应结束子电路 dut/);
     assert.throws(() => parseCircuit(source.replace('.ends', '')), /第 1 行.*缺少 .ends/);
-    assert.throws(() => parseCircuit(`${source}\n${source}`), /第 5 行.*多个/);
-    assert.throws(() => parseCircuit('.subckt dut a b\nX1 a b child\n.ends'), /第 2 行.*不支持.*X1/);
+    assert.throws(() => parseCircuit(`${source}\n${source}`), /第 5 行.*dut.*重复/);
+    assert.throws(() => parseCircuit('.subckt dut a b\nX1 a b child\n.ends'), /第 2 行.*X1.*未定义.*child/);
 });
 
 test('元器件图符采用 KiCad 默认几何风格', () => {

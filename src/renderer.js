@@ -21,8 +21,9 @@ function drawSubcircuit(point) {
     const body = `<rect x="${-halfWidth}" y="${-bodyHeight / 2}" width="${bodyWidth}" height="${bodyHeight}" fill="${fillColor}"/>`;
     const pinNames = pins.map(({ name, x, y }) => {
         const left = x === -halfWidth, right = x === halfWidth;
+        const top = y === -bodyHeight / 2;
         const anchor = left ? 'start' : right ? 'end' : 'middle';
-        const textX = x + (left ? 9 : right ? -9 : 0), textY = y + (left || right ? 5 : -10);
+        const textX = x + (left ? 9 : right ? -9 : 0), textY = y + (left || right ? 5 : top ? 18 : -10);
         return `<text x="${textX}" y="${textY}" text-anchor="${anchor}" fill="${symbolColor}" stroke="none">${escapeXml(name)}</text>`;
     }).join('');
     return body + pinNames;

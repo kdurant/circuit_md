@@ -107,6 +107,16 @@ function createCanvas() {
         const [dx, dy] = rotate(local[0], point.flipY ? -local[1] : local[1], angle);
         return { x: point.cx + dx, y: point.cy + dy };
     }
+    function connect(part, firstNet, x1, y1, x2, y2) {
+        const horizontal = y1 === y2;
+        const firstPin = part.n1 === firstNet ? 1 : 2;
+        const angle = (horizontal ? 0 : 90) + (firstPin === 1 ? 0 : 180);
+        const point = add(part.name, part.kind, part.value, (x1 + x2) / 2, (y1 + y2) / 2, angle);
+        const start = pin(point, firstPin);
+        const end = pin(point, 3 - firstPin);
+        segment(x1, y1, horizontal ? start.x : x1, horizontal ? y1 : start.y);
+        segment(horizontal ? end.x : x2, horizontal ? y2 : end.y, x2, y2);
+    }
     function finish({ ground, top, bottomSpan, topSpan }) {
         touch(ground.x, ground.y); touch(top.x, top.y);
         const dx = 8 - bounds.minX;
@@ -133,7 +143,7 @@ function createCanvas() {
             internal: internal.map(item => ({ ...item, x: item.x + dx, y: item.y + dy }))
         };
     }
-    return { add, pin, segment, path, dot, node, finish };
+    return { add, pin, connect, segment, path, dot, node, finish };
 }
 
 function byNodes(components, predicate) {
@@ -263,20 +273,10 @@ function layoutBuck(instance, circuit) {
     const en = enable?.net, freq = setting?.net, comp = compensation?.net;
 
     const canvas = createCanvas();
+    const { connect } = canvas;
     const powerY = 112, enableY = 202, frequencyY = 268, bootstrapY = 28, feedbackY = 204, compensationY = 274;
     const groundY = 500;
     const groundColumns = new Set();
-
-    function connect(part, firstNet, x1, y1, x2, y2) {
-        const horizontal = y1 === y2;
-        const firstPin = part.n1 === firstNet ? 1 : 2;
-        const angle = (horizontal ? 0 : 90) + (firstPin === 1 ? 0 : 180);
-        const point = canvas.add(part.name, part.kind, part.value, (x1 + x2) / 2, (y1 + y2) / 2, angle);
-        const start = canvas.pin(point, firstPin);
-        const end = canvas.pin(point, 3 - firstPin);
-        canvas.segment(x1, y1, horizontal ? start.x : x1, horizontal ? y1 : start.y);
-        canvas.segment(horizontal ? end.x : x2, horizontal ? y2 : end.y, x2, y2);
-    }
 
     function drop(part, net, x, y) {
         connect(part, net, x, y, x, groundY);
@@ -392,6 +392,183 @@ function layoutBuck(instance, circuit) {
     for (const x of span.slice(1, -1)) canvas.dot(x, groundY);
     const block = canvas.finish({
         ground: { x: cx, y: groundY }, top: { x: 0, y: powerY }, bottomSpan: [span[0], span.at(-1)]
+    });
+    block.hideTopLabel = true;
+    return block;
+}
+
+function matchParallelDiodeBank(instance, components, gnd) {
+    const ports = new Map(instance.nodes.map((net, index) => [net, { net, name: instance.pinNames[index] }]));
+    if (!ports.has(gnd) || ports.size !== instance.nodes.length) return;
+    const byNet = new Map();
+    for (const part of components) {
+        for (const net of part.nodes) {
+            if (!byNet.has(net)) byNet.set(net, []);
+            byNet.get(net).push(part);
+        }
+    }
+    const at = net => byNet.get(net) ?? [];
+    const other = (part, net) => part.n1 === net ? part.n2 : part.n1;
+    const groups = new Map();
+    for (const diode of components.filter(part => part.kind === 'D')) {
+        const { n1: rail, n2: cathode } = diode;
+        if (rail === gnd || cathode === gnd || rail === cathode || ports.has(rail)) continue;
+        const probes = at(cathode).filter(part => part !== diode);
+        const probe = !ports.has(cathode) && probes.length === 1 && probes[0].kind === 'V' &&
+            /^[+-]?0+(?:\.0+)? (?:[TGMkmµnpf])?V$/.test(probes[0].value) ? probes[0] : undefined;
+        const sink = probe ? other(probe, cathode) : cathode;
+        if (!ports.has(sink) || sink === gnd) continue;
+        if (!groups.has(rail)) groups.set(rail, new Map());
+        const sinks = groups.get(rail);
+        if (!sinks.has(sink)) sinks.set(sink, { rail, sink, arms: [] });
+        sinks.get(sink).arms.push({ diode, probe });
+    }
+    const banks = [...groups.values()].flatMap(sinks => [...sinks.values()]).filter(bank => bank.arms.length >= 2);
+    if (banks.length !== 1) return;
+    const [{ rail, sink, arms }] = banks;
+
+    // 沿独立支路反向寻找电源，保留串联阻抗和端点的对地支路。
+    function traceSource(net) {
+        const shunts = at(net).filter(part => ['C', 'R'].includes(part.kind) && other(part, net) === gnd);
+        const visited = new Set();
+        const series = [];
+        let node = net;
+        while (!visited.has(node)) {
+            visited.add(node);
+            const paths = at(node).filter(part => {
+                const next = other(part, node);
+                return part.kind === 'V' ? next === gnd
+                    : ['R', 'L'].includes(part.kind) && next !== gnd && part !== series.at(-1);
+            });
+            if (paths.length !== 1) return;
+            const [part] = paths;
+            if (part.kind === 'V') return { net, sourceNet: node, source: part, series: series.reverse(), shunts };
+            series.push(part);
+            node = other(part, node);
+        }
+    }
+    const railPower = traceSource(rail);
+    const paths = [...ports.keys()].filter(net => net !== sink && net !== gnd).map(traceSource);
+    if (!railPower || paths.some(path => !path)) return;
+    const controls = paths.filter(path => path.shunts.some(part => part.kind === 'R') &&
+        path.series.every(part => part.kind === 'R'));
+    const supplies = paths.filter(path => !controls.includes(path));
+    if (supplies.length !== 1 || controls.some(path => path.shunts.length !== 1)) return;
+    const [driverPower] = supplies;
+    const protection = components.find(part => part.kind === 'D' && part.n1 === sink && part.n2 === rail);
+    const used = [protection, ...arms.flatMap(({ diode, probe }) => [diode, probe]),
+        ...[railPower, ...paths].flatMap(path => [path.source, ...path.series, ...path.shunts])].filter(Boolean);
+    if (used.length !== components.length || new Set(used).size !== components.length) return;
+    return { ports, gnd, rail, sink, arms, railPower, driverPower, controls, protection };
+}
+
+function layoutParallelDiodeBank(instance, bank) {
+    const { ports, gnd, rail, sink, arms, railPower, driverPower, controls, protection } = bank;
+    const canvas = createCanvas();
+    const { connect } = canvas;
+    const powerY = 45, returnY = 166, top = 236, controlY = 306;
+    const sinkY = Math.max(476, controlY + controls.length * 88);
+    const chipBottom = sinkY + 58, groundY = chipBottom + 115;
+    const grounds = [];
+    const spacing = part => Math.max(112, textWidth(`${part.name} ${part.value}`) + 44);
+    const mark = (net, x, y) => canvas.node(net, x, y, { dot: false, forceLabel: true, labelOffsetY: 22 });
+
+    function drawSeries(path, start, y) {
+        let x = start, net = path.sourceNet;
+        for (const part of path.series) {
+            const end = x + spacing(part);
+            mark(net, x, y);
+            connect(part, net, x, y, end, y);
+            net = part.n1 === net ? part.n2 : part.n1;
+            x = end;
+        }
+        return x;
+    }
+
+    function drawSupply(path, startX) {
+        connect(path.source, path.sourceNet, startX, powerY, startX, returnY);
+        canvas.segment(startX, returnY, startX, groundY);
+        grounds.push(startX);
+        const seriesEnd = drawSeries(path, startX, powerY);
+        const taps = [seriesEnd], returns = [startX];
+        let x = seriesEnd + 96;
+        for (const part of path.shunts) {
+            connect(part, path.net, x, powerY, x, returnY);
+            taps.push(x);
+            returns.push(x);
+            x += spacing(part);
+        }
+        canvas.path([...taps, x].map(column => [column, powerY]));
+        canvas.path(returns.map(column => [column, returnY]));
+        for (const column of taps.slice(1)) canvas.dot(column, powerY);
+        for (const column of returns.slice(0, -1)) canvas.dot(column, returnY);
+        mark(path.net, seriesEnd, powerY);
+        return x;
+    }
+
+    let controlX = 104;
+    const entries = controls.map((path, i) => {
+        const y = controlY + i * 88;
+        connect(path.source, path.sourceNet, controlX, y, controlX, groundY);
+        grounds.push(controlX);
+        const seriesEnd = drawSeries(path, controlX, y);
+        const pullX = seriesEnd + 76;
+        canvas.segment(seriesEnd, y, pullX, y);
+        connect(path.shunts[0], path.net, pullX, y, pullX, groundY);
+        grounds.push(pullX);
+        canvas.dot(pullX, y);
+        mark(path.net, pullX, y);
+        controlX = pullX + spacing(path.shunts[0]);
+        return { net: path.net, x: pullX, y };
+    });
+    const supplyX = drawSupply(driverPower, 0);
+    const left = Math.max(controlX, supplyX - 90), right = left + 180;
+    const cx = (left + right) / 2, cy = (top + chipBottom) / 2;
+    for (const entry of entries) canvas.segment(entry.x, entry.y, left, entry.y);
+    if (supplyX < cx) canvas.segment(supplyX, powerY, cx, powerY);
+    canvas.segment(cx, powerY, cx, top);
+    canvas.segment(cx, chipBottom, cx, groundY);
+    grounds.push(cx);
+    const pins = [
+        ...entries.map(({ net, y }) => [net, left, y]),
+        [driverPower.net, cx, top], [sink, right, sinkY], [gnd, cx, chipBottom]
+    ].map(([net, x, y]) => ({ ...ports.get(net), x: x - cx, y: y - cy }));
+    canvas.add(instance.name, instance.kind, instance.value, cx, cy, 0, {
+        bodyWidth: right - left, bodyHeight: chipBottom - top, pins,
+        labelX: 0, labelY: top - cy + 45, labelAnchor: 'middle'
+    });
+
+    const bankX = drawSupply(railPower, right + 138);
+    const diodeY = top + 32, probeY = (diodeY + sinkY) / 2;
+    const columns = [];
+    canvas.segment(bankX, powerY, bankX, diodeY);
+    let x = right + 268;
+    for (const { diode, probe } of arms) {
+        connect(diode, rail, x, diodeY, x, probe ? probeY : sinkY);
+        if (probe) {
+            connect(probe, diode.n2, x, probeY, x, sinkY);
+            mark(diode.n2, x, probeY);
+        }
+        columns.push(x);
+        x += Math.max(spacing(diode), probe ? spacing(probe) : 0);
+    }
+    if (protection) {
+        connect(protection, rail, x, diodeY, x, sinkY);
+        columns.push(x);
+    }
+    const feedColumns = [...new Set([...columns, bankX])].sort((a, b) => a - b);
+    canvas.path(feedColumns.map(column => [column, diodeY]));
+    const feedJunctions = new Set(feedColumns.slice(1, -1));
+    if (columns.includes(bankX)) feedJunctions.add(bankX);
+    for (const column of feedJunctions) canvas.dot(column, diodeY);
+    canvas.path([right, ...columns].map(column => [column, sinkY]));
+    for (const column of columns.slice(0, -1)) canvas.dot(column, sinkY);
+    mark(sink, right, sinkY);
+    grounds.sort((a, b) => a - b);
+    canvas.path(grounds.map(column => [column, groundY]));
+    for (const column of grounds.slice(1, -1)) canvas.dot(column, groundY);
+    const block = canvas.finish({
+        ground: { x: cx, y: groundY }, top: { x: 0, y: powerY }, bottomSpan: [grounds[0], grounds.at(-1)]
     });
     block.hideTopLabel = true;
     return block;
@@ -1525,6 +1702,8 @@ export function layoutAdvanced(parsed, top, bottom) {
         if (extra) fail(extra.line, `行为子电路的外围布局暂不支持多端器件 ${extra.name}`);
         const buck = matchBuck(instance, components, bottom);
         if (buck) return layoutBuck(instance, buck);
+        const bank = matchParallelDiodeBank(instance, components, bottom);
+        if (bank) return layoutParallelDiodeBank(instance, bank);
         const wiredNodes = new Set(components.flatMap(component => component.nodes));
         const nodeOrder = parsed.nodeOrder.filter(node => wiredNodes.has(node));
         return layoutLayeredNetwork({ components, nodeOrder }, bottom, { instance });
